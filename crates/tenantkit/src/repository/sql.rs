@@ -135,6 +135,29 @@ async fn insert_tenant(
     Ok(())
 }
 
+/// The current time cut to whole microseconds, the precision the databases store, so a value
+/// returned after an insert equals the value read back.
+fn now_micros() -> Timestamp {
+    let now = laravel::now().timestamp();
+    Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
+}
+
+/// Inserts the tenant and then its domains. The first statement is a write on purpose: a
+/// transaction that starts with a read and then upgrades to a write fails at once with
+/// `SQLITE_BUSY` under concurrency, while a first write waits for the busy timeout.
+async fn write_tenant(
+    tx: &mut AnyTransaction<'_>,
+    new: &NewTenant,
+    domains: &[DomainName],
+    now: Timestamp,
+) -> laravel::Result<()> {
+    insert_tenant(tx, new, now).await?;
+    for domain in domains {
+        insert_domain(tx, new.id.as_str(), domain.as_str(), now).await?;
+    }
+    Ok(())
+}
+
 impl SqlTenantRepository {
     async fn do_create(
         &self,
@@ -142,47 +165,21 @@ impl SqlTenantRepository {
         domains: &[DomainName],
     ) -> Result<Tenant, TenancyError> {
         let central = self.connection()?;
-        let now = laravel::now().timestamp();
+        let now = now_micros();
         let written = central
-            .transaction(async |tx| {
-                // The pre-checks run before the first write, so returning a verdict from here
-                // leaves nothing behind; a failed insert rolls the whole transaction back.
-                let id = new.id.as_str();
-                if db::query!(tx, "SELECT 1 FROM tenants WHERE id = {id}")
-                    .select_one()
-                    .await?
-                    .is_some()
-                {
-                    return Ok(Some(TenancyError::AlreadyExists));
-                }
-                for domain in domains {
-                    let name = domain.as_str();
-                    if db::query!(tx, "SELECT 1 FROM domains WHERE domain = {name}")
-                        .select_one()
-                        .await?
-                        .is_some()
-                    {
-                        return Ok(Some(TenancyError::DomainTaken));
-                    }
-                }
-                insert_tenant(tx, new, now).await?;
-                for domain in domains {
-                    insert_domain(tx, id, domain.as_str(), now).await?;
-                }
-                Ok(None)
-            })
+            .transaction(async |tx| write_tenant(tx, new, domains, now).await)
             .await;
         match written {
-            Ok(None) => Ok(Tenant {
+            Ok(()) => Ok(Tenant {
                 id: new.id.clone(),
                 status: TenantStatus::Pending,
                 strategy: new.strategy,
                 data: new.data.clone(),
                 created_at: now,
             }),
-            Ok(Some(verdict)) => Err(verdict),
             Err(error) if db::is_unique_violation(&error) => {
-                // A concurrent writer won after our pre-checks: decide which constraint it was.
+                // The transaction rolled back, so nothing of ours is stored: if the id exists
+                // somebody else owns it, otherwise a domain was the clash.
                 if tenant_exists(&central, new.id.as_str()).await? {
                     Err(TenancyError::AlreadyExists)
                 } else {
@@ -202,7 +199,7 @@ impl SqlTenantRepository {
         if domain_exists(&central, name).await? {
             return Err(TenancyError::DomainTaken);
         }
-        let now = laravel::now().timestamp();
+        let now = now_micros();
         let inserted = central
             .transaction(async |tx| insert_domain(tx, tenant_id, name, now).await)
             .await;
@@ -225,7 +222,7 @@ impl SqlTenantRepository {
         }
         let central = self.connection()?;
         let (id, from, to) = (id.as_str(), from.as_str(), to.as_str());
-        let now = laravel::now().timestamp();
+        let now = now_micros();
         let changed = db::query!(
             central,
             "UPDATE tenants SET status = {to}, updated_at = {now} \

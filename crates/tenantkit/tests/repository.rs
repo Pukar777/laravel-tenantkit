@@ -469,3 +469,151 @@ async fn unknown_central_connection_is_a_database_error(app: Application) {
     assert!(!text.contains("sqlite://"), "{text}");
     assert!(!text.contains("password"), "{text}");
 }
+
+#[laravel::test(app = create)]
+async fn created_tenant_equals_the_tenant_read_back(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+
+    let created = create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let found = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(created.created_at, found.created_at);
+    assert_eq!(created.data, found.data);
+}
+
+#[laravel::test(app = create)]
+async fn duplicate_domain_within_one_create_is_domain_taken_and_writes_nothing(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+
+    let error = create_tenant(&repo, "acme", &["a.test", "A.test"])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, TenancyError::DomainTaken), "{error:?}");
+    assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 0);
+    assert_eq!(count("SELECT COUNT(*) FROM domains").await, 0);
+}
+
+#[laravel::test(app = create)]
+async fn repository_ignores_a_real_other_default_connection(app: Application) {
+    migrated(&app).await;
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("other.sqlite").display()
+    );
+    db::manager().add_connection(
+        "other",
+        laravel::config::database::ConnectionConfig::new(url),
+    );
+    let repo = repository();
+
+    db::using_connection("other", async {
+        let default = db::default_connection().unwrap();
+        assert_eq!(default.name(), "other");
+        create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+        assert!(repo.find(&id("acme")).await.unwrap().is_some());
+    })
+    .await;
+
+    assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 1);
+    let other = db::connection("other").unwrap();
+    let tables = other
+        .query("SELECT COUNT(*) FROM sqlite_master WHERE name = 'tenants'")
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    assert_eq!(tables, Some(0));
+}
+
+type CreateResult = Result<tenantkit::Tenant, TenancyError>;
+
+/// Runs one `create` per `(id, domain)` pair concurrently on separate worker threads.
+async fn create_concurrently(pairs: Vec<(String, String)>) -> Vec<CreateResult> {
+    let repo = std::sync::Arc::new(repository());
+    let handles: Vec<_> = pairs
+        .into_iter()
+        .map(|(tenant, host)| {
+            let repo = std::sync::Arc::clone(&repo);
+            laravel::task::spawn(async move {
+                repo.create(&NewTenant::new(id(&tenant)), &[domain(&host)])
+                    .await
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for handle in handles {
+        results.push(handle.await.unwrap());
+    }
+    results
+}
+
+fn multi_thread_app() -> Application {
+    create()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_creates_of_distinct_tenants_all_succeed() {
+    let app = multi_thread_app();
+    migrated(&app).await;
+    let pairs = (0..8)
+        .map(|n| (format!("tenant{n}"), format!("t{n}.test")))
+        .collect();
+
+    let results = app.scope(async || create_concurrently(pairs).await).await;
+
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    app.scope(async || {
+        assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 8);
+        assert_eq!(count("SELECT COUNT(*) FROM domains").await, 8);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_creates_of_the_same_id_have_one_winner_and_already_exists_for_the_rest() {
+    let app = multi_thread_app();
+    migrated(&app).await;
+    let pairs = (0..8)
+        .map(|n| ("acme".to_owned(), format!("t{n}.test")))
+        .collect();
+
+    let results = app.scope(async || create_concurrently(pairs).await).await;
+
+    let wins = results.iter().filter(|r| r.is_ok()).count();
+    let exists = results
+        .iter()
+        .filter(|r| matches!(r, Err(TenancyError::AlreadyExists)))
+        .count();
+    assert_eq!((wins, exists), (1, 7), "{results:?}");
+    app.scope(async || {
+        assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 1);
+        assert_eq!(count("SELECT COUNT(*) FROM domains").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_creates_of_the_same_domain_have_one_winner_and_domain_taken_for_the_rest() {
+    let app = multi_thread_app();
+    migrated(&app).await;
+    let pairs = (0..8)
+        .map(|n| (format!("tenant{n}"), "shared.test".to_owned()))
+        .collect();
+
+    let results = app.scope(async || create_concurrently(pairs).await).await;
+
+    let wins = results.iter().filter(|r| r.is_ok()).count();
+    let taken = results
+        .iter()
+        .filter(|r| matches!(r, Err(TenancyError::DomainTaken)))
+        .count();
+    assert_eq!((wins, taken), (1, 7), "{results:?}");
+    app.scope(async || {
+        assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 1);
+        assert_eq!(count("SELECT COUNT(*) FROM domains").await, 1);
+    })
+    .await;
+}
