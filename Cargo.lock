@@ -4264,6 +4264,14 @@ name = "tenantkit"
 version = "0.0.0"
 dependencies = [
  "laravel-rust",
+ "laravel-rust-database",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

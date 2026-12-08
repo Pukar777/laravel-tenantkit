@@ -8,14 +8,25 @@ license.workspace = true
 
 [features]
 default = []
-postgres = ["laravel/database-postgres"]
-mysql = ["laravel/database-mysql"]
-sqlite = ["laravel/database-sqlite"]
+postgres = ["laravel/database-postgres", "laravel_database/database-postgres"]
+mysql = ["laravel/database-mysql", "laravel_database/database-mysql"]
+sqlite = ["laravel/database-sqlite", "laravel_database/database-sqlite"]
 redis = ["laravel/redis"]
 s3 = ["laravel/s3"]
 
 [dependencies]
 laravel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+url.workspace = true
+laravel_database.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

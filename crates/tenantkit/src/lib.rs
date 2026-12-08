@@ -5,15 +5,47 @@
 //! isolation strategies (database per tenant, shared database, schema per
 //! tenant).
 //!
-//! **Status: pre-alpha. This crate has no public API yet.**
+//! **Status: pre-alpha. The public API is growing step by step; so far it
+//! holds the database-free core types: [`TenantId`], [`DomainName`],
+//! [`TenantStatus`], [`Strategy`], [`Tenant`], [`NewTenant`], [`TenantRef`],
+//! the error types ([`TenancyError`], [`BootCheckError`]), the
+//! [`TenancyConfig`] section with its [`ConnectionBudget`], and the
+//! [`naming`] helpers.**
 //!
-//! The concepts this crate will implement are described in `PROJECT.md` at
+//! The concepts this crate implements are described in `PROJECT.md` at
 //! the repository root (overview, isolation strategies, tenant
 //! identification) and the design decisions in `docs/adr/`.
 #![forbid(unsafe_code)]
 
-// Keeps cargo's unused-dependency lint quiet until real code uses `laravel`. Remove then.
-use laravel as _;
+// Keeps cargo's unused-dependency lint quiet until real code uses these crates. Used from
+// M1-02/M1-04 on; remove each line in the step that starts using the crate.
+use laravel_database as _;
+use tokio as _;
+use tracing as _;
+use url as _;
+
+/// Compiles the items only when a database driver feature is enabled. The framework's `database`
+/// feature does not compile without a driver, so everything that touches `laravel::db` is gated.
+#[allow(unused_macros)]
+macro_rules! cfg_db {
+    ($($item:item)*) => { $( #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))] $item )* };
+}
+
+mod config;
+mod domain;
+mod error;
+mod id;
+pub mod naming;
+mod status;
+mod tenant;
+pub mod util;
+
+pub use config::{ConnectionBudget, TenancyConfig};
+pub use domain::DomainName;
+pub use error::{BootCheckError, TenancyError};
+pub use id::TenantId;
+pub use status::{Strategy, TenantStatus};
+pub use tenant::{NewTenant, Tenant, TenantRef};
 
 /// Version of this crate, as set in `Cargo.toml`.
 #[cfg(test)]
