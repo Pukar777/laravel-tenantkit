@@ -10,6 +10,7 @@
 //!   fragment.** Callers that wrap a driver error must scrub it first.
 
 use crate::status::TenantStatus;
+use crate::util::scrub;
 
 /// Errors raised by tenantkit.
 ///
@@ -124,11 +125,27 @@ pub enum TenancyError {
 
 impl From<laravel::Error> for TenancyError {
     /// Maps a framework error (typically from a query) to [`TenancyError::Database`], keeping the
-    /// full cause chain in the text.
+    /// full cause chain in the text after connection credentials and SQL were scrubbed out of it.
     ///
     /// `laravel::Error` does not implement `std::error::Error`, so `#[from]` is not possible.
     fn from(error: laravel::Error) -> Self {
-        Self::Database(format!("{error:#}"))
+        Self::Database(scrub(&format!("{error:#}")))
+    }
+}
+
+impl TenancyError {
+    /// A [`TenancyError::Provisioning`] from a driver, framework or I/O error. The text is
+    /// scrubbed, so it never holds a connection URL, a password or SQL.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) fn provisioning_from(error: &dyn std::fmt::Display) -> Self {
+        Self::Provisioning(scrub(&format!("{error:#}")))
+    }
+
+    /// A [`TenancyError::Migration`] from a driver or framework error, scrubbed like
+    /// [`provisioning_from`](Self::provisioning_from).
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    pub(crate) fn migration_from(error: &dyn std::fmt::Display) -> Self {
+        Self::Migration(scrub(&format!("{error:#}")))
     }
 }
 
@@ -316,6 +333,37 @@ mod tests {
     fn from_laravel_error_becomes_database() {
         let error = TenancyError::from(laravel::Error::msg("boom"));
         assert!(matches!(error, TenancyError::Database(ref text) if text.contains("boom")));
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[test]
+    fn driver_errors_are_scrubbed_of_urls_passwords_and_sql() {
+        let raw = "connect to postgres://admin:Sup3rS3cret@db:5432/app?password=Sup3rS3cret failed \
+                   (Connection: tenant:acme, Driver: PostgreSQL, SQL: SELECT secret FROM t)";
+        let cases = [
+            TenancyError::from(laravel::Error::msg(raw)),
+            TenancyError::provisioning_from(&laravel::Error::msg(raw)),
+            TenancyError::migration_from(&laravel::Error::msg(raw)),
+            TenancyError::migration_from(&std::io::Error::other(raw)),
+        ];
+        for error in cases {
+            let text = format!("{error} {error:?}");
+            for forbidden in ["Sup3rS3cret", "admin", "SELECT", "Connection:", "SQL:"] {
+                assert!(!text.contains(forbidden), "`{forbidden}` in `{text}`");
+            }
+            assert!(
+                text.contains("connect to postgres://***@db:5432/app"),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            TenancyError::provisioning_from(&"x"),
+            TenancyError::Provisioning(_)
+        ));
+        assert!(matches!(
+            TenancyError::migration_from(&"x"),
+            TenancyError::Migration(_)
+        ));
     }
 
     #[test]

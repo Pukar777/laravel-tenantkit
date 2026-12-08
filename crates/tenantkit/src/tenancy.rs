@@ -182,12 +182,15 @@ impl Tenancy {
 
 /// Resolves the [`Tenancy`] runtime registered in the application container.
 async fn runtime() -> Result<laravel::container::Inject<Tenancy>, TenancyError> {
-    laravel::container::resolve::<Tenancy>().await.map_err(|error| {
-        tracing::warn!(error = %format!("{error:#}"), "the tenancy runtime could not be resolved");
-        TenancyError::Config(
-            "the tenancy runtime is not registered; add TenancyServiceProvider".to_owned(),
-        )
-    })
+    laravel::container::resolve::<Tenancy>()
+        .await
+        .map_err(|error| {
+            let error = crate::util::scrub(&format!("{error:#}"));
+            tracing::warn!(%error, "the tenancy runtime could not be resolved");
+            TenancyError::Config(
+                "the tenancy runtime is not registered; add TenancyServiceProvider".to_owned(),
+            )
+        })
 }
 
 /// Runs `fut` as `tenant` on the application's [`Tenancy`] runtime. See [`Tenancy::run`].

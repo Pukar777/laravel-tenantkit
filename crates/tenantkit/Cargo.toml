@@ -36,5 +36,17 @@ required-features = ["sqlite"]
 name = "repository"
 required-features = ["sqlite"]
 
+[[test]]
+name = "registry"
+required-features = ["sqlite"]
+
+[[test]]
+name = "provisioning"
+required-features = ["sqlite"]
+
+[[test]]
+name = "migrator"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true

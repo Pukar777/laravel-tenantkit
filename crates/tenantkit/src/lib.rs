@@ -12,17 +12,15 @@
 //! [`TenancyConfig`] section with its [`ConnectionBudget`], the [`naming`]
 //! helpers, and the tenant context ([`tenancy`]: `run`, `central`, `current`,
 //! `spawn`, the [`Tenancy`] runtime, the [`Bootstrapper`] trait and the
-//! [`ContextCarrier`]).**
+//! [`ContextCarrier`]), and, with a database driver feature, the central tables and
+//! [`TenantRepository`], the bounded [`ConnectionRegistry`] with the [`DatabaseBootstrapper`],
+//! [`Provisioning`] with its [`Provisioner`]s, and the [`TenantMigrator`] with its
+//! [`MigrationLock`]s.**
 //!
 //! The concepts this crate implements are described in `PROJECT.md` at
 //! the repository root (overview, isolation strategies, tenant
 //! identification) and the design decisions in `docs/adr/`.
 #![forbid(unsafe_code)]
-
-// Keeps cargo's unused-dependency lint quiet until real code uses these crates. Used from
-// M1-02/M1-04 on; remove each line in the step that starts using the crate.
-use laravel_database as _;
-use url as _;
 
 /// Compiles the items only when a database driver feature is enabled. The framework's `database`
 /// feature does not compile without a driver, so everything that touches `laravel::db` is gated.
@@ -44,7 +42,11 @@ mod tenant;
 pub mod util;
 
 cfg_db! {
+    pub mod database;
+    pub mod migrate;
     mod migrations;
+    pub mod provision;
+    pub mod registry;
     pub mod repository;
 }
 
@@ -59,9 +61,23 @@ pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
 
 cfg_db! {
+    pub use database::DatabaseBootstrapper;
+    pub use migrate::{MigrationLock, SqliteFileLock, TenantMigrator};
     pub use migrations::central_migrations;
+    pub use provision::{CreateTenant, DropConfirmation, Provisioner, Provisioning};
+    pub use registry::{
+        ConnectionRegistry, ConnectionSink, Fingerprint, Lease, TargetResolver, TemplateTargets,
+        TenantTarget,
+    };
     pub use repository::{SqlTenantRepository, TenantRepository};
 }
+
+#[cfg(feature = "postgres")]
+pub use migrate::PgAdvisoryLock;
+#[cfg(feature = "postgres")]
+pub use provision::PostgresProvisioner;
+#[cfg(feature = "sqlite")]
+pub use provision::SqliteProvisioner;
 
 /// Version of this crate, as set in `Cargo.toml`.
 #[cfg(test)]
