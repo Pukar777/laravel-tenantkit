@@ -129,3 +129,17 @@ Files created and edited; every command and its result, including the three `mak
 
 ## Orchestrator addition (from the M1-03 review): PostgreSQL repository coverage
 Add PG-cell tests for what the package suite only covered on SQLite: the `data` JSON round trip (nested object), `created_at` Timestamp round trip, `all()` ordering of ids with `_` and digits under the server collation (assert the order the repository documents), the unique-violation fallback path of `create` and `add_domain`, and a concurrent-create test (8 tasks: same id, same domain, distinct ids) asserting no partial rows and 409-class errors for the losers.
+
+## Orchestrator addition (from the M1-04 Opus review): live PostgreSQL must-test list
+1. `CREATE DATABASE "tenant_x"` idempotency via `exists`, plus the concurrent-create race (a failing CREATE then `exists`=true is Ok).
+2. `DROP DATABASE IF EXISTS ... WITH (FORCE)` with a live tenant pool and an in-flight query; after drop, nothing reaches the old database; drop then re-provision serves the new empty database (SEC-11 on PG).
+3. `PgAdvisoryLock`: 4 concurrent migrates of one tenant serialise (counts sum to N); a held lock times out with `Conflict`; release on success, migration error, panic and cancelled future; release within about one poll interval.
+4. Provisioning and migrate called from inside an open central transaction: CREATE DATABASE does not run in a transaction block and the xact lock does not outlive the run (M1-04 F2).
+5. Central `idle_in_transaction_session_timeout` shorter than a migration run (K6): the failure surfaces and the tenant can be resumed.
+6. Template URL variants live: `sslmode=require`, IPv6 host, Unix socket `host=/...`, percent-encoded password, and `?dbname=central` (must land in `tenant_x`).
+7. Scrubbing on real connect failures (wrong password, unreachable host, missing database): no password, userinfo or SQL in `TenancyError` text or captured logs.
+8. A typed `Source::Postgres` template is rejected at boot (Q1/K5).
+9. Central-collision guard: a central database named `tenant_<id>` cannot be reached as tenant `<id>`.
+10. Registry under load on PG: the SEC-04/SEC-11 marker test across more tenants than the cap, pool budget (`max_connections=2`, `idle_timeout=60s`), and server `max_connections` never exceeded.
+11. A tenant migration that queries the central connection while the lock is held: verify it does not join the lock transaction (on-demand admin, M1-04 F2).
+

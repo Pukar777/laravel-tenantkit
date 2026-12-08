@@ -84,6 +84,11 @@ All three: `#[derive(clap::Parser)] #[command(name = "tenants:..")]` (import `cl
 - `tenants:migrate [--tenant <ID>]`: with `--tenant`, migrate that one (unknown -> error, non-zero). Without, `repo.list()`, filter to `Ready`, migrate **sequentially**, stop at the first failure (R9, no concurrency flags in M1), and print one line per tenant plus a final summary. Zero ready tenants prints `No ready tenants.` and exits 0. A tenant that is not `Ready` and was named with `--tenant` is an error (`TenantUnavailable`), not a silent skip.
 No command prints a URL or a password.
 
+### Orchestrator addition (from the M1-04 review)
+- Build the PostgreSQL admin handle for `PostgresProvisioner` and `PgAdvisoryLock` with `db::manager().connect(template_config)` (an on-demand handle), never the named central connection; their constructors refuse a named one (M1-04 F2).
+- Pass an **absolute** SQLite tenant directory: `config.app.storage_path(tenancy.sqlite_directory)`, never a cwd-relative path.
+- Boot check (INV-3): construct `TemplateTargets` at boot so a template whose own database would collide with a tenant naming scheme (a central SQLite file inside the tenant directory) fails the boot with `TemplateConnectionUnusable`. Test: `boot_fails_when_the_central_sqlite_file_is_inside_the_tenant_directory`.
+
 ## Tests to write FIRST (RED, then implement)
 Test modules use `#![allow(clippy::unwrap_used, clippy::expect_used)]`. Names are the contract.
 

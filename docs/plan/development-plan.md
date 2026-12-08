@@ -82,6 +82,7 @@ Sizes are rough for one developer working with AI agents: **S** ≈ 1 week, **M*
 - A provisioning state machine with idempotent steps that are safe to retry. Events: `TenantCreated`, `TenantProvisioned`, `TenantSuspended`, `TenantDeleted`, and others.
 - Suspend and activate. Delete with a `confirm` safeguard.
 - Custom domains working with `trust_hosts`.
+- Carried from the M1-04 review, required with per-tenant credentials: the registry must refuse stale targets (a per-tenant generation/version so a concurrent `ensure` holding an older target cannot overwrite a newer registration), leases taken before `forget` must not count against an orphaned counter, and the fingerprint must cover `hostaddr`, `sslmode` and `options`.
 
 **Exit:** SEC-09 and SEC-10 pass. The testbed is green on pg, mysql, mariadb and sqlite. Failure-injection tests pass: a DB create failing halfway, then a retry, ends `ready` with no orphans.
 
