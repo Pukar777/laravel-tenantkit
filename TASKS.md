@@ -44,7 +44,7 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 ### Close-out
 - [x] Final crate name: `tenantkit` (owner decision, 2026-12-08; free on crates.io)
 - [x] ADRs 0001–0008 accepted; 0002–0007 revised from the spike findings. PROJECT.md §9 updated to the scoped `run`/`central`/`spawn` API.
-- [ ] File upstream requests with laravel/rust-framework: re-export `Migrator`, a public pool checkout hook, global job middleware (needs owner approval before posting)
+- [ ] File upstream requests with laravel/rust-framework: re-export `Migrator`, a public pool checkout hook, global job middleware or a dispatch-time hook that runs in the dispatching task, public `Migrations::by_name` (needs owner approval before posting)
 
 ## M1–M7
 See [development plan §3](docs/plan/development-plan.md#3-milestones-track-a--t-together).

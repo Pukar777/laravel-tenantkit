@@ -28,3 +28,15 @@ Queued jobs do get the dispatcher's `add` and `add_hidden` values, in a fresh co
 - PROJECT.md §9's illustrative `initialize()`/`clear()` API is replaced by `run`/`central`/`current`/`spawn`.
 - Raw `tokio::spawn` loses the tenant, and framework helpers panic there. `laravel::task::spawn` keeps the framework context but **not** our task-local. Users must use `tenancy::spawn`. A debug-mode check reports tenant-only calls made with no scope.
 - Open risk to test in M1: a dispatch made while sibling tasks mutate the shared context. This is mitigated by the explicit tenant write above.
+
+### Amendment (M1-02 review, 2026-12-08): the context carrier is never trusted
+The M1-02 Opus review proved the risk above is real and cannot be closed in laravel-rust 0.2:
+- `task::spawn` siblings share one context, and guards that restore "the value seen on entry" leave a **stale tenant** after non-LIFO exits (a multi-thread stress run read the wrong tenant 3,922 times in 4,000 reads inside `run`).
+- Context values have no atomic read-modify-write; concurrent `get_hidden`/`add_hidden` cycles **lose updates** (377 of 2,000 entries survived).
+- Every queue dispatch path snapshots the whole context, and there is no dispatch-time hook, so no carrier design can make a plain `dispatch` fail-closed.
+
+Decisions:
+1. **Tenant jobs carry their `TenantRef` in the job's own data**, built with a fail-closed constructor (`TenantRef::current()` returns `NoTenant` outside a tenant scope). The job middleware gets it through `Job::middleware(&self)` and **never** reads `CARRIER_KEY` for authorisation.
+2. The context carrier stays internal (`carried()` is crate-private). In M2 it is replaced by a **derived carrier**: per-context state held outside the context values (via `laravel::once`), one entry per registered scope, and the context key is written only when every entry agrees on one tenant; otherwise it is absent. It is best effort, only for framework-generated queued work (queued listeners, notifications, mail), and its residual hole (unscoped code running beside exactly one tenant scope) is documented and tested.
+3. Upstream request: a dispatch-time hook or global job middleware that runs in the dispatching task.
+

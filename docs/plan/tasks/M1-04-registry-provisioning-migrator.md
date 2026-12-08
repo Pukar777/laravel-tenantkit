@@ -124,6 +124,9 @@ impl TenantMigrator {
 ### Orchestrator addition (from the M1-01 review): no connection URL in any error text
 `From<laravel::Error> for TenancyError` keeps the full cause chain (`{error:#}`), and an sqlx connect error can contain the connection URL including the password. Every place in this step that turns a driver or framework error into `TenancyError::{Database, Provisioning, Migration, Registry}` must pass the text through one `pub(crate) fn scrub(text: &str) -> String` (in `util.rs`) that replaces any `scheme://userinfo@` with `scheme://***@` and any value of a `password=` query parameter with `***`. Tests: `scrub_removes_userinfo_password`, `scrub_removes_password_query_parameter`, `scrub_leaves_plain_text_unchanged`, and `provisioning_error_never_contains_the_template_password` (build a failing PG/SQLite target whose URL carries a known password and assert the error text and `tracing` output do not contain it).
 
+### Orchestrator addition (from the M1-02 review, N5): a tenant run inside `central` must not inherit central's connection
+`DatabaseBootstrapper::wrap` always sets `using_connection("tenant:<id>")` itself, so `central(async { run(a, ..) })` queries tenant A's database. Test: `run_nested_inside_central_uses_the_tenant_connection`.
+
 ## Tests to write FIRST (RED, then implement)
 Test modules use `#![allow(clippy::unwrap_used, clippy::expect_used)]`. Names are the contract.
 
