@@ -121,6 +121,9 @@ impl TenantMigrator {
 - `SqliteFileLock::guard`: create the directory, open `<dir>/<id>.sqlite.lock` (create, owner-only), poll `file.try_lock()` every 25 ms until `timeout` (`Conflict` on timeout), run `work`, drop the file (unlocks). Two opens in one process conflict (flock).
 - Q5: if running `work` inside the admin transaction makes a nested query on the admin connection join that transaction in a way that breaks provisioning, switch the lock to an unnamed handle from `laravel::db::manager().connect(config)` (`db.rs:693`) and report it.
 
+### Orchestrator addition (from the M1-01 review): no connection URL in any error text
+`From<laravel::Error> for TenancyError` keeps the full cause chain (`{error:#}`), and an sqlx connect error can contain the connection URL including the password. Every place in this step that turns a driver or framework error into `TenancyError::{Database, Provisioning, Migration, Registry}` must pass the text through one `pub(crate) fn scrub(text: &str) -> String` (in `util.rs`) that replaces any `scheme://userinfo@` with `scheme://***@` and any value of a `password=` query parameter with `***`. Tests: `scrub_removes_userinfo_password`, `scrub_removes_password_query_parameter`, `scrub_leaves_plain_text_unchanged`, and `provisioning_error_never_contains_the_template_password` (build a failing PG/SQLite target whose URL carries a known password and assert the error text and `tracing` output do not contain it).
+
 ## Tests to write FIRST (RED, then implement)
 Test modules use `#![allow(clippy::unwrap_used, clippy::expect_used)]`. Names are the contract.
 
