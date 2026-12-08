@@ -32,14 +32,14 @@ What the spikes found:
 - **Tenant migrations:**
   - They live in `database/tenant_migrations`. They are compiled with `laravel::db::migrations!` and **never** passed to `with_migrations`.
   - The runner calls `Migrator` directly. This needs a dependency on `laravel-rust-database` with the same `>=0.2, <0.3` range. That always unifies with the version the framework pins (`=0.2.0`).
-  - Each run holds a per-tenant lock (a Postgres or MySQL advisory lock, or a SQLite file lock).
-  - `tenants:migrate` supports `--tenant`, `--concurrency` and `--continue-on-error`, and records per-tenant status.
+  - Each run holds a per-tenant lock. **Amended (M1):** on PostgreSQL this is a transaction-scoped `pg_try_advisory_xact_lock` polled inside one transaction on the central/admin connection, because a session-level lock cannot be trusted on a pooled or PgBouncer connection. SQLite uses `File::try_lock` on `<file>.lock`. MySQL is decided when MySQL provisioning lands.
+  - `tenants:migrate` supports `--tenant`, `--concurrency` and `--continue-on-error`, and records per-tenant status. (M1 ships `--tenant` only, sequential, stop at first failure.)
   - Fallback if `Migrator` becomes unusable: a second `Application` with the tenant set (public API, about 96 ms per run). Offline fallback: a subprocess with `DATABASE_URL`.
   - **Upstream request:** re-export `Migrator` from `laravel::db`.
 - **Provisioning:**
-  - A `Provisioner` trait per driver: `create`, `drop`, `exists`, `create_user`.
+  - A `Provisioner` trait per driver: `create`, `destroy`, `exists` (M1); `create_user` arrives with per-tenant credentials in M2.
   - States: `pending → provisioning → ready | failed`. Every step is idempotent so retries are safe.
-  - Destructive operations need an explicit `confirm` token, are refused in production unless enabled, and fire events.
+  - Destructive operations need an explicit `confirm` token, are refused unless `TENANCY_ALLOW_DESTRUCTIVE=true`, and fire events (events from M2).
 
 ## Consequences
 - The direct dependency on a framework sub-crate is a maintenance risk. It is covered by the weekly upstream build ([development plan §5](../plan/development-plan.md#5-release-and-maintenance-process)).
