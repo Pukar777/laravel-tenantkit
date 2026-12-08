@@ -30,3 +30,4 @@ Orchestrator ── brief (docs/plan/tasks/<id>.md) ──▶ [Planner] ──�
 5. **Parallel executors** working in the same repo use separate git worktrees.
 6. **Trivial edits** (a one-line doc fix, a TASKS.md tick) may be done by the orchestrator directly, and the orchestrator says so.
 7. **Reports** state what was built, the files changed, any dependencies added, the exact commands run and their results, and known limits. Never claim a test passed without running it.
+8. **Commit after review.** When a step gets PASS, the orchestrator commits it (package and testbed repos as needed) as one plain conventional commit, e.g. `feat: add TenantId and core types (M1-01)`. The next reviewer then diffs against that commit. No attribution trailers. Nothing is pushed or published without the owner's go-ahead.
