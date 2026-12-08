@@ -32,5 +32,9 @@ tempfile.workspace = true
 name = "context"
 required-features = ["sqlite"]
 
+[[test]]
+name = "repository"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true

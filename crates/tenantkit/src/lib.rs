@@ -43,6 +43,11 @@ pub mod tenancy;
 mod tenant;
 pub mod util;
 
+cfg_db! {
+    mod migrations;
+    pub mod repository;
+}
+
 pub use bootstrap::{Bootstrapper, ScopedFuture};
 pub use carrier::ContextCarrier;
 pub use config::{ConnectionBudget, TenancyConfig};
@@ -52,6 +57,11 @@ pub use id::TenantId;
 pub use status::{Strategy, TenantStatus};
 pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
+
+cfg_db! {
+    pub use migrations::central_migrations;
+    pub use repository::{SqlTenantRepository, TenantRepository};
+}
 
 /// Version of this crate, as set in `Cargo.toml`.
 #[cfg(test)]

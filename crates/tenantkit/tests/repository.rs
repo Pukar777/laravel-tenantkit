@@ -1,0 +1,471 @@
+//! Integration tests of the central migrations and `SqlTenantRepository`, on a file-backed SQLite
+//! central database (one fresh file per test).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use laravel::Application;
+use laravel::db;
+use laravel::testing::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
+use tenantkit::{
+    DomainName, NewTenant, SqlTenantRepository, Strategy, TenancyError, TenantId, TenantRepository,
+    TenantStatus,
+};
+
+use common::db::{CENTRAL, create, migrated};
+
+fn id(value: &str) -> TenantId {
+    TenantId::parse(value).unwrap()
+}
+
+fn domain(value: &str) -> DomainName {
+    DomainName::parse(value).unwrap()
+}
+
+fn repository() -> SqlTenantRepository {
+    SqlTenantRepository::new(CENTRAL)
+}
+
+async fn names(sql: &'static str, column: &str) -> Vec<String> {
+    let central = db::connection(CENTRAL).unwrap();
+    central
+        .query(sql)
+        .select()
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.try_get::<String>(column).unwrap())
+        .collect()
+}
+
+async fn count(sql: &'static str) -> i64 {
+    let central = db::connection(CENTRAL).unwrap();
+    central.query(sql).scalar::<i64>().await.unwrap().unwrap()
+}
+
+async fn create_tenant(
+    repo: &SqlTenantRepository,
+    tenant: &str,
+    domains: &[&str],
+) -> Result<tenantkit::Tenant, TenancyError> {
+    let domains: Vec<DomainName> = domains.iter().map(|d| domain(d)).collect();
+    repo.create(&NewTenant::new(id(tenant)), &domains).await
+}
+
+#[laravel::test(app = create)]
+async fn central_migrations_create_the_tenants_and_domains_tables(app: Application) {
+    migrated(&app).await;
+
+    let tenants = names("PRAGMA table_info(tenants)", "name").await;
+    assert_eq!(
+        tenants,
+        [
+            "id",
+            "status",
+            "strategy",
+            "data",
+            "created_at",
+            "updated_at"
+        ]
+    );
+    let domains = names("PRAGMA table_info(domains)", "name").await;
+    assert_eq!(
+        domains,
+        ["id", "domain", "tenant_id", "created_at", "updated_at"]
+    );
+    let indexes = names(
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+        "name",
+    )
+    .await;
+    for expected in [
+        "tenants_status_index",
+        "domains_domain_unique",
+        "domains_tenant_id_index",
+    ] {
+        assert!(indexes.iter().any(|name| name == expected), "{expected}");
+    }
+
+    let before = count("SELECT COUNT(*) FROM migrations").await;
+    migrated(&app).await;
+    assert_eq!(count("SELECT COUNT(*) FROM migrations").await, before);
+
+    app.command("migrate:status")
+        .await
+        .assert_successful()
+        .assert_output_contains("2026_12_08_000001_tenantkit_create_tenants_table")
+        .assert_output_contains("2026_12_08_000002_tenantkit_create_domains_table");
+}
+
+#[laravel::test(app = create)]
+async fn create_inserts_a_pending_tenant_with_its_domains_atomically(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+
+    let tenant = create_tenant(&repo, "acme", &["acme.test", "www.acme.test"])
+        .await
+        .unwrap();
+
+    assert_eq!(tenant.id.as_str(), "acme");
+    assert_eq!(tenant.status, TenantStatus::Pending);
+    assert_eq!(tenant.strategy, Strategy::Database);
+    let stored = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(stored.status, TenantStatus::Pending);
+    let domains = repo.domains_of(&id("acme")).await.unwrap();
+    assert_eq!(domains, [domain("acme.test"), domain("www.acme.test")]);
+}
+
+#[laravel::test(app = create)]
+async fn create_rejects_a_taken_id_with_already_exists_and_writes_nothing(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+
+    let error = create_tenant(&repo, "acme", &["other.test"])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, TenancyError::AlreadyExists), "{error:?}");
+    assert_eq!(
+        repo.domains_of(&id("acme")).await.unwrap(),
+        [domain("acme.test")]
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM tenants").await, 1);
+    assert_eq!(count("SELECT COUNT(*) FROM domains").await, 1);
+}
+
+#[laravel::test(app = create)]
+async fn create_rejects_a_taken_domain_and_rolls_back_the_new_tenant(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+
+    let error = create_tenant(&repo, "globex", &["globex.test", "acme.test"])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, TenancyError::DomainTaken), "{error:?}");
+    assert!(repo.find(&id("globex")).await.unwrap().is_none());
+    assert!(repo.domains_of(&id("globex")).await.unwrap().is_empty());
+    assert_eq!(count("SELECT COUNT(*) FROM domains").await, 1);
+}
+
+#[laravel::test(app = create)]
+async fn domains_are_stored_lowercase(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    let mixed = DomainName::parse("Acme.Example.TEST").unwrap();
+    repo.create(&NewTenant::new(id("acme")), std::slice::from_ref(&mixed))
+        .await
+        .unwrap();
+
+    let stored = names("SELECT domain FROM domains", "domain").await;
+
+    assert_eq!(stored, ["acme.example.test"]);
+}
+
+#[laravel::test(app = create)]
+async fn find_returns_none_for_an_unknown_id_and_the_tenant_for_a_known_one(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    assert!(repo.find(&id("nobody")).await.unwrap().is_none());
+    let found = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(found.id.as_str(), "acme");
+}
+
+#[laravel::test(app = create)]
+async fn find_by_domain_returns_the_owning_tenant(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+    create_tenant(&repo, "globex", &["globex.test"])
+        .await
+        .unwrap();
+
+    let found = repo.find_by_domain(&domain("globex.test")).await.unwrap();
+
+    assert_eq!(found.unwrap().id.as_str(), "globex");
+}
+
+#[laravel::test(app = create)]
+async fn find_by_domain_returns_none_for_an_unknown_domain(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+
+    assert!(
+        repo.find_by_domain(&domain("unknown.test"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[laravel::test(app = create)]
+async fn find_by_domain_returns_a_deleted_tenant_with_status_deleted(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+    let changed = repo
+        .transition(&id("acme"), TenantStatus::Pending, TenantStatus::Deleted)
+        .await
+        .unwrap();
+    assert!(changed);
+
+    let found = repo.find_by_domain(&domain("acme.test")).await.unwrap();
+
+    assert_eq!(found.unwrap().status, TenantStatus::Deleted);
+}
+
+#[laravel::test(app = create)]
+async fn all_is_ordered_by_id(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    for tenant in ["zeta", "alpha", "mid"] {
+        create_tenant(&repo, tenant, &[]).await.unwrap();
+    }
+
+    let all = repo.all().await.unwrap();
+
+    let ids: Vec<&str> = all.iter().map(|tenant| tenant.id.as_str()).collect();
+    assert_eq!(ids, ["alpha", "mid", "zeta"]);
+}
+
+#[laravel::test(app = create)]
+async fn domains_of_is_sorted_and_empty_for_an_unknown_tenant(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["b.test", "a.test", "c.test"])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        repo.domains_of(&id("acme")).await.unwrap(),
+        [domain("a.test"), domain("b.test"), domain("c.test")]
+    );
+    assert!(repo.domains_of(&id("nobody")).await.unwrap().is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn add_domain_attaches_a_domain(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    repo.add_domain(&id("acme"), &domain("acme.test"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        repo.domains_of(&id("acme")).await.unwrap(),
+        [domain("acme.test")]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn add_domain_to_an_unknown_tenant_is_tenant_not_found(app: Application) {
+    migrated(&app).await;
+
+    let error = repository()
+        .add_domain(&id("nobody"), &domain("x.test"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, TenancyError::TenantNotFound), "{error:?}");
+}
+
+#[laravel::test(app = create)]
+async fn add_domain_taken_by_another_tenant_is_domain_taken(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+    create_tenant(&repo, "globex", &[]).await.unwrap();
+
+    let error = repo
+        .add_domain(&id("globex"), &domain("acme.test"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, TenancyError::DomainTaken), "{error:?}");
+}
+
+#[laravel::test(app = create)]
+async fn transition_applies_a_legal_change_and_returns_true(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let changed = repo
+        .transition(
+            &id("acme"),
+            TenantStatus::Pending,
+            TenantStatus::Provisioning,
+        )
+        .await
+        .unwrap();
+
+    assert!(changed);
+    let tenant = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(tenant.status, TenantStatus::Provisioning);
+    let central = db::connection(CENTRAL).unwrap();
+    let row = central
+        .query("SELECT created_at, updated_at FROM tenants")
+        .select_one()
+        .await
+        .unwrap()
+        .unwrap();
+    let created: Timestamp = row.try_get("created_at").unwrap();
+    let updated: Timestamp = row.try_get("updated_at").unwrap();
+    assert!(updated >= created);
+}
+
+#[laravel::test(app = create)]
+async fn transition_returns_false_when_the_current_status_differs(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let changed = repo
+        .transition(&id("acme"), TenantStatus::Provisioning, TenantStatus::Ready)
+        .await
+        .unwrap();
+
+    assert!(!changed);
+    let tenant = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(tenant.status, TenantStatus::Pending);
+}
+
+#[laravel::test(app = create)]
+async fn transition_refuses_an_illegal_pair_before_touching_the_database(app: Application) {
+    // No migration is run: a query would fail with a database error, not InvalidTransition.
+    let _ = &app;
+    let error = repository()
+        .transition(&id("acme"), TenantStatus::Pending, TenantStatus::Ready)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            TenancyError::InvalidTransition {
+                from: TenantStatus::Pending,
+                to: TenantStatus::Ready
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn transition_leaves_the_row_unchanged_when_the_pair_is_illegal(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let result = repo
+        .transition(&id("acme"), TenantStatus::Pending, TenantStatus::Ready)
+        .await;
+
+    assert!(matches!(
+        result,
+        Err(TenancyError::InvalidTransition { .. })
+    ));
+    let tenant = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(tenant.status, TenantStatus::Pending);
+}
+
+#[laravel::test(app = create)]
+async fn concurrent_transitions_only_one_wins(app: Application) {
+    migrated(&app).await;
+    let repo = std::sync::Arc::new(repository());
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let repo = std::sync::Arc::clone(&repo);
+            laravel::task::spawn(async move {
+                repo.transition(
+                    &id("acme"),
+                    TenantStatus::Pending,
+                    TenantStatus::Provisioning,
+                )
+                .await
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for handle in handles {
+        results.push(handle.await.unwrap());
+    }
+
+    let wins = results.iter().filter(|r| matches!(r, Ok(true))).count();
+    let misses = results.iter().filter(|r| matches!(r, Ok(false))).count();
+    assert_eq!((wins, misses), (1, 7), "{results:?}");
+}
+
+#[laravel::test(app = create)]
+async fn data_round_trips_nested_json(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    let data = serde_json::json!({"plan": "pro", "limits": {"seats": 5}, "tags": ["a", "b"]});
+    let new = NewTenant {
+        id: id("acme"),
+        strategy: Strategy::Database,
+        data: data.clone(),
+    };
+    repo.create(&new, &[]).await.unwrap();
+
+    let found = repo.find(&id("acme")).await.unwrap().unwrap();
+
+    assert_eq!(found.data, data);
+    assert_eq!(repo.all().await.unwrap()[0].data, data);
+}
+
+#[laravel::test(app = create)]
+async fn created_at_is_set_on_insert_and_decoded(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    let tenant = create_tenant(&repo, "acme", &[]).await.unwrap();
+
+    let found = repo.find(&id("acme")).await.unwrap().unwrap();
+
+    let now = laravel::now().timestamp();
+    for created in [tenant.created_at, found.created_at] {
+        assert!(created > now - 5.seconds(), "{created}");
+        assert!(created < now + 5.seconds(), "{created}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn repository_uses_the_named_central_connection_even_when_the_default_is_overridden(
+    app: Application,
+) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["acme.test"]).await.unwrap();
+
+    let found = db::using_connection("does_not_exist", async { repo.find(&id("acme")).await })
+        .await
+        .unwrap();
+
+    assert_eq!(found.unwrap().id.as_str(), "acme");
+}
+
+#[laravel::test(app = create)]
+async fn unknown_central_connection_is_a_database_error(app: Application) {
+    migrated(&app).await;
+
+    let error = SqlTenantRepository::new("nope")
+        .find(&id("acme"))
+        .await
+        .unwrap_err();
+
+    let TenancyError::Database(text) = &error else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert!(!text.contains("sqlite://"), "{text}");
+    assert!(!text.contains("password"), "{text}");
+}
