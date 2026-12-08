@@ -126,3 +126,6 @@ Cache, queue, storage, mail and session isolation tests (SEC-06 to SEC-10 are M2
 
 ## Report
 Files created and edited; every command and its result, including the three `make test-all` runs and the stress run; test counts per cell and per file; how each SEC scenario's assertion maps to the spec text (and what is deliberately not covered yet); the answers to Q9 (how the real socket was served) and Q10 (tests live in `app/tests/`); whether `--config .cargo/pkg-source.toml` patching worked; whether `with_envs` beat the process env; how the raw admin connection was made; whether the framework cancelled the handler on client disconnect; any package bug found (with reproduction); timing of each cell; any deviation from this brief.
+
+## Orchestrator addition (from the M1-03 review): PostgreSQL repository coverage
+Add PG-cell tests for what the package suite only covered on SQLite: the `data` JSON round trip (nested object), `created_at` Timestamp round trip, `all()` ordering of ids with `_` and digits under the server collation (assert the order the repository documents), the unique-violation fallback path of `create` and `add_domain`, and a concurrent-create test (8 tasks: same id, same domain, distinct ids) asserting no partial rows and 409-class errors for the losers.
