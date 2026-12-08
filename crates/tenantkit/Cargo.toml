@@ -28,5 +28,9 @@ laravel_database.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tempfile.workspace = true
 
+[[test]]
+name = "context"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true

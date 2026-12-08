@@ -9,8 +9,10 @@
 //! holds the database-free core types: [`TenantId`], [`DomainName`],
 //! [`TenantStatus`], [`Strategy`], [`Tenant`], [`NewTenant`], [`TenantRef`],
 //! the error types ([`TenancyError`], [`BootCheckError`]), the
-//! [`TenancyConfig`] section with its [`ConnectionBudget`], and the
-//! [`naming`] helpers.**
+//! [`TenancyConfig`] section with its [`ConnectionBudget`], the [`naming`]
+//! helpers, and the tenant context ([`tenancy`]: `run`, `central`, `current`,
+//! `spawn`, the [`Tenancy`] runtime, the [`Bootstrapper`] trait and the
+//! [`ContextCarrier`]).**
 //!
 //! The concepts this crate implements are described in `PROJECT.md` at
 //! the repository root (overview, isolation strategies, tenant
@@ -20,8 +22,6 @@
 // Keeps cargo's unused-dependency lint quiet until real code uses these crates. Used from
 // M1-02/M1-04 on; remove each line in the step that starts using the crate.
 use laravel_database as _;
-use tokio as _;
-use tracing as _;
 use url as _;
 
 /// Compiles the items only when a database driver feature is enabled. The framework's `database`
@@ -31,20 +31,26 @@ macro_rules! cfg_db {
     ($($item:item)*) => { $( #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))] $item )* };
 }
 
+pub mod bootstrap;
+pub mod carrier;
 mod config;
 mod domain;
 mod error;
 mod id;
 pub mod naming;
 mod status;
+pub mod tenancy;
 mod tenant;
 pub mod util;
 
+pub use bootstrap::{Bootstrapper, ScopedFuture};
+pub use carrier::ContextCarrier;
 pub use config::{ConnectionBudget, TenancyConfig};
 pub use domain::DomainName;
 pub use error::{BootCheckError, TenancyError};
 pub use id::TenantId;
 pub use status::{Strategy, TenantStatus};
+pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
 
 /// Version of this crate, as set in `Cargo.toml`.

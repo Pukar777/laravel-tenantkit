@@ -21,6 +21,25 @@ pub struct Tenant {
     pub created_at: Timestamp,
 }
 
+#[cfg(test)]
+impl Tenant {
+    /// A `ready` database-per-tenant tenant with the given id, for unit tests.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `id` is not a valid [`TenantId`].
+    #[allow(clippy::expect_used)]
+    pub(crate) fn for_tests(id: &str) -> Self {
+        Self {
+            id: TenantId::parse(id).expect("test tenant ids are valid"),
+            status: TenantStatus::Ready,
+            strategy: Strategy::Database,
+            data: serde_json::json!({}),
+            created_at: Timestamp::UNIX_EPOCH,
+        }
+    }
+}
+
 /// The input to create a tenant.
 #[derive(Clone, Debug)]
 pub struct NewTenant {
