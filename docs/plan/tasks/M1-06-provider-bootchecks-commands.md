@@ -87,6 +87,7 @@ No command prints a URL or a password.
 ### Orchestrator addition (from the M1-04 review)
 - Build the PostgreSQL admin handle for `PostgresProvisioner` and `PgAdvisoryLock` with `db::manager().connect(template_config)` (an on-demand handle), never the named central connection; their constructors refuse a named one (M1-04 F2).
 - Pass an **absolute** SQLite tenant directory: `config.app.storage_path(tenancy.sqlite_directory)`, never a cwd-relative path.
+- `TemplateTargets::new` takes a fourth argument `base_path: &Path` (M1-04 round 2): pass the app base path from `config.app` (the same base the framework uses to resolve relative SQLite paths, `laravel-rust-database-0.2.0/src/db/backend.rs:317-323`). Never the process cwd.
 - Boot check (INV-3): construct `TemplateTargets` at boot so a template whose own database would collide with a tenant naming scheme (a central SQLite file inside the tenant directory) fails the boot with `TemplateConnectionUnusable`. Test: `boot_fails_when_the_central_sqlite_file_is_inside_the_tenant_directory`.
 
 ## Tests to write FIRST (RED, then implement)

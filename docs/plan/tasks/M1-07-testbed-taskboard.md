@@ -142,4 +142,4 @@ Add PG-cell tests for what the package suite only covered on SQLite: the `data` 
 9. Central-collision guard: a central database named `tenant_<id>` cannot be reached as tenant `<id>`.
 10. Registry under load on PG: the SEC-04/SEC-11 marker test across more tenants than the cap, pool budget (`max_connections=2`, `idle_timeout=60s`), and server `max_connections` never exceeded.
 11. A tenant migration that queries the central connection while the lock is held: verify it does not join the lock transaction (on-demand admin, M1-04 F2).
-
+12. A run with `APP_BASE_PATH` different from the process cwd and a relative SQLite central database (`DATABASE_URL=sqlite:database/database.sqlite`): no tenant id can reach the central file (M1-04 round-2 bypass A).
