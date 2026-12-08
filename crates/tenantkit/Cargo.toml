@@ -1,0 +1,21 @@
+[package]
+name = "tenantkit"
+description = "Multi-tenancy toolkit for Laravel Rust applications (pre-alpha)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+postgres = ["laravel/database-postgres"]
+mysql = ["laravel/database-mysql"]
+sqlite = ["laravel/database-sqlite"]
+redis = ["laravel/redis"]
+s3 = ["laravel/s3"]
+
+[dependencies]
+laravel.workspace = true
+
+[lints]
+workspace = true

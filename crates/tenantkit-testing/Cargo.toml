@@ -1,0 +1,21 @@
+[package]
+name = "tenantkit-testing"
+description = "Public conformance test kit for tenantkit (pre-alpha)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+postgres = ["tenantkit/postgres"]
+mysql = ["tenantkit/mysql"]
+sqlite = ["tenantkit/sqlite"]
+redis = ["tenantkit/redis"]
+s3 = ["tenantkit/s3"]
+
+[dependencies]
+tenantkit.workspace = true
+
+[lints]
+workspace = true
