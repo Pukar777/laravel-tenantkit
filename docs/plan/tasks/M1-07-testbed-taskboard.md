@@ -143,3 +143,12 @@ Add PG-cell tests for what the package suite only covered on SQLite: the `data` 
 10. Registry under load on PG: the SEC-04/SEC-11 marker test across more tenants than the cap, pool budget (`max_connections=2`, `idle_timeout=60s`), and server `max_connections` never exceeded.
 11. A tenant migration that queries the central connection while the lock is held: verify it does not join the lock transaction (on-demand admin, M1-04 F2).
 12. A run with `APP_BASE_PATH` different from the process cwd and a relative SQLite central database (`DATABASE_URL=sqlite:database/database.sqlite`): no tenant id can reach the central file (M1-04 round-2 bypass A).
+
+## Orchestrator addition (from the M1-05 Opus review)
+13. Real server and a real trusted proxy: a malformed or empty first `X-Forwarded-Host` while the proxy sends a central upstream Host. Assert the observed behaviour and document the proxy requirement (forward a valid host; never send a central Host upstream).
+14. Over real hyper: duplicate Host headers, and an absolute-form request line whose authority differs from Host; HTTP/2 `:authority` vs Host.
+15. Client disconnect mid-handler over a real connection; the next request on the worker is unaffected.
+16. 4xx/5xx bodies never echo the host or tenant id, with `APP_DEBUG=false` and `APP_DEBUG=true` (record the debug-mode policy).
+
+Housekeeping: the testbed `app/Cargo.lock` pins `serde` 1.0.229, which is now yanked; run `cargo update -p serde -p serde_derive -p serde_core` first.
+

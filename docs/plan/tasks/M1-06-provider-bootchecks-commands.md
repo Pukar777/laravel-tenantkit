@@ -1,6 +1,6 @@
 # M1-06: Service provider, boot checks and console commands
 
-Milestone: M1. Executor: **Sonnet medium**. Reviewer: **Sonnet high**. Security-critical: **partly** (the boot checks are the INV-3 gate: an unsafe configuration must stop boot with a named error).
+Milestone: M1. **Orchestrator override (2026-12-09): executor Sonnet high, reviewer Opus**, because this step wires the delete path and the central-collision boot checks. Original line follows. Executor: **Sonnet medium**. Reviewer: **Sonnet high**. Security-critical: **partly** (the boot checks are the INV-3 gate: an unsafe configuration must stop boot with a named error).
 Repo: `/home/pukar777/projects/laravel-tenancy` (branch `main`, **do not commit**).
 Depends on: M1-04 and M1-05 (committed). Run `source ~/.cargo/env` first in every shell.
 
@@ -92,7 +92,14 @@ No command prints a URL or a password.
 - Build `SqliteProvisioner` and `SqliteFileLock` on `TemplateTargets::sqlite_directory()` (the canonical directory), never on a separately computed path: `Provisioning::destroy` checks the registry's directory but the provisioner deletes in its own, so a mismatch could delete central. Test: `sqlite_registry_provisioner_and_lock_share_one_directory`.
 - Boot check (INV-3): construct `TemplateTargets` at boot so a template whose own database would collide with a tenant naming scheme (a central SQLite file inside the tenant directory) fails the boot with `TemplateConnectionUnusable`. Test: `boot_fails_when_the_central_sqlite_file_is_inside_the_tenant_directory`.
 
-## Tests to write FIRST (RED, then implement)
+### Orchestrator addition (from the M1-05 Opus review)
+- Register `identify_tenant` with `append` so it runs after `TrustHosts` (K8); leave `trust_hosts` untouched (R4). Document that a DB-touching global middleware placed before it runs outside any tenant, and that central routes reached on a tenant host run in that tenant's scope until M2 adds `central_only`/`tenant_only`.
+- Note: on a central host the middleware runs `tenancy.central(..)` (accepted deviation D1), so `is_central()` is true there.
+- Boot checks (INV-3), each with a test: refuse an empty central-domain list while `SubdomainResolver` is configured (`BootCheckError`, not just the `NoCentralDomains` warning); refuse appending the middleware when `Tenancy` or `Identification` is not registered.
+- Verify the global middleware covers every route that reaches a handler: the 404 fallback, the `api` group, and framework routes. Add one test per kind.
+- `tenants:create` warns when the id contains `_` and subdomain identification is configured (such ids are unreachable by subdomain).
+
+ (RED, then implement)
 Test modules use `#![allow(clippy::unwrap_used, clippy::expect_used)]`. Names are the contract.
 
 Unit tests, `boot.rs` (build `Config` values programmatically or through the test helper you find in the framework; `Config` has public section fields, `config/mod.rs:260-291`; if building one is awkward, add a small `fn config_with(..)` test helper and say so):
