@@ -108,3 +108,12 @@ Document, each in the user-facing docs:
 ## Orchestrator addition (2026-12-09, for M1-09)
 - Write the user guides under **`crates/tenantkit/docs/`** (`quickstart.md`, `configuration.md`, `limits-and-operations.md`), not `docs/guide/`, so they ship inside the crate as version-matched docs, the way `laravel-rust` ships its docs. `docs/guide/README.md` becomes a short index that links there. Do not exclude `docs/` from the package. M1-09 adds `documentation.md` and the agent skill next to them.
 
+## Orchestrator addition (from the M1-07 Opus review)
+- Proxy requirements in `limits-and-operations.md`: forward a valid host; never send a central `Host` upstream; a repeated `Host`, or a `Host` that disagrees with the absolute-form authority or HTTP/2 `:authority`, is refused with 400 (package fix after M1-07); behind a trusted proxy the first `X-Forwarded-Host` wins and a bad or empty one falls back to `Host`.
+- `APP_DEBUG=false` in production: with debug on, the framework's 503 page for a suspended tenant echoes the host.
+- The soft connection cap: busy pools are never evicted, so open pools can exceed `TENANCY_MAX_ACTIVE_POOLS` under load and drain back on the next miss; the real bound is in-flight requests times the pool size. Give the sizing formula.
+- Never call `Provisioning::create` inside a central transaction: CREATE DATABASE and the tenant migrations run outside it, so a rollback leaves an orphan database that a later create of the same id would reuse (M2 refuses an already-migrated orphan; see the development plan).
+- A destroyed tenant is `deleted` (404) and its id is never provisioned again unless an operator removes the row.
+- The framework cancels a handler when the client disconnects.
+- Release gate: add the testbed required-test list (every `sec_*` and `http_edge_*` passed, no unexpected skips) to the readiness checklist, and consider the SQLite `sec_` stress run.
+
