@@ -14,8 +14,10 @@
 //! `spawn`, the [`Tenancy`] runtime, the [`Bootstrapper`] trait and the
 //! [`ContextCarrier`]), and, with a database driver feature, the central tables and
 //! [`TenantRepository`], the bounded [`ConnectionRegistry`] with the [`DatabaseBootstrapper`],
-//! [`Provisioning`] with its [`Provisioner`]s, and the [`TenantMigrator`] with its
-//! [`MigrationLock`]s.**
+//! [`Provisioning`] with its [`Provisioner`]s, the [`TenantMigrator`] with its
+//! [`MigrationLock`]s, and host-based identification ([`resolve`]: [`HostPolicy`],
+//! [`SubdomainResolver`], [`DomainResolver`], [`ResolverChain`], [`Identification`] and the
+//! [`identify_tenant`] middleware).**
 //!
 //! The concepts this crate implements are described in `PROJECT.md` at
 //! the repository root (overview, isolation strategies, tenant
@@ -35,7 +37,10 @@ mod config;
 mod domain;
 mod error;
 mod id;
+mod identify;
+mod middleware;
 pub mod naming;
+pub mod resolve;
 mod status;
 pub mod tenancy;
 mod tenant;
@@ -56,6 +61,9 @@ pub use config::{ConnectionBudget, TenancyConfig};
 pub use domain::DomainName;
 pub use error::{BootCheckError, TenancyError};
 pub use id::TenantId;
+pub use identify::{Identification, Identified};
+pub use middleware::identify_tenant;
+pub use resolve::{ChainMode, HostPolicy, Resolution, Resolver, ResolverChain, normalize_host};
 pub use status::{Strategy, TenantStatus};
 pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
@@ -70,6 +78,7 @@ cfg_db! {
         TenantTarget,
     };
     pub use repository::{SqlTenantRepository, TenantRepository};
+    pub use resolve::{DomainResolver, SubdomainResolver};
 }
 
 #[cfg(feature = "postgres")]

@@ -6,10 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
 use laravel::container::Registrar;
-use laravel::foundation::ServiceProvider;
+use laravel::foundation::{ApplicationBuilder, ServiceProvider};
 use laravel::testing::prelude::*;
 use tempfile::TempDir;
-use tenantkit::{SqlTenantRepository, central_migrations};
+use tenantkit::{
+    DomainName, NewTenant, SqlTenantRepository, Tenant, TenantId, TenantRepository, TenantStatus,
+    central_migrations,
+};
 
 /// Name of the central connection used by the tests (defined by `DB_CONNECTION`).
 pub const CENTRAL: &str = "sqlite";
@@ -32,6 +35,11 @@ impl ServiceProvider for TestProvider {
 /// Never call `refresh_database()` on it: that pins connections in transactions that are never
 /// committed.
 pub fn create() -> Application {
+    builder().create()
+}
+
+/// The builder behind [`create`], for tests that add their own providers, routes or middleware.
+pub fn builder() -> ApplicationBuilder {
     let directory = DIRECTORY
         .get_or_init(|| tempfile::tempdir().expect("a temporary directory"))
         .path();
@@ -49,7 +57,6 @@ pub fn create() -> Application {
         .with_providers(|providers| {
             providers.add(TestProvider);
         })
-        .create()
 }
 
 /// Runs the registered migrations on the central database.
@@ -74,4 +81,40 @@ pub fn central_file() -> std::path::PathBuf {
             .to_path_buf(),
         _ => panic!("the central connection is not SQLite"),
     }
+}
+
+/// Registers a tenant (and its domains) in the central registry and moves it to `status` along
+/// the lifecycle: `pending`, `provisioning`, `failed`, `ready`, `suspended` or `deleted`.
+///
+/// Call it after [`migrated`], inside the application scope.
+pub async fn seed_tenant(id: &str, status: TenantStatus, domains: &[&str]) -> Tenant {
+    let repo = SqlTenantRepository::new(CENTRAL);
+    let id = TenantId::parse(id).unwrap();
+    let domains: Vec<DomainName> = domains
+        .iter()
+        .map(|d| DomainName::parse(d).unwrap())
+        .collect();
+    let created = repo
+        .create(&NewTenant::new(id.clone()), &domains)
+        .await
+        .unwrap();
+
+    use TenantStatus::{Deleted, Failed, Pending, Provisioning, Ready, Suspended};
+    let path: &[TenantStatus] = match status {
+        Pending => &[],
+        Provisioning => &[Provisioning],
+        Failed => &[Provisioning, Failed],
+        Ready => &[Provisioning, Ready],
+        Suspended => &[Provisioning, Ready, Suspended],
+        Deleted => &[Deleted],
+    };
+    let mut from = Pending;
+    for next in path {
+        assert!(
+            repo.transition(&id, from, *next).await.unwrap(),
+            "{from} -> {next}"
+        );
+        from = *next;
+    }
+    Tenant { status, ..created }
 }

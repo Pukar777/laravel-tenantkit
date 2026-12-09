@@ -48,5 +48,9 @@ required-features = ["sqlite"]
 name = "migrator"
 required-features = ["sqlite"]
 
+[[test]]
+name = "identification"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true

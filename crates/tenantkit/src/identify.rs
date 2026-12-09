@@ -1,0 +1,320 @@
+//! [`Identification`]: central host, resolver chain and status gate, fail closed.
+//!
+//! The order of [`Identification::identify`] is the security contract of HTTP identification:
+//!
+//! 1. A host that does not normalise is `TenantNotFound`, never central.
+//! 2. Only an **exact** central host is [`Identified::Central`].
+//! 3. Every other host goes through the chain; no match is `TenantNotFound`, never central.
+//! 4. The status gate: only a `ready` tenant is served.
+
+use std::sync::Arc;
+
+use laravel::http::Request;
+
+use crate::error::TenancyError;
+use crate::resolve::{HostPolicy, ResolverChain, request_host};
+use crate::status::TenantStatus;
+use crate::tenant::Tenant;
+
+/// Who a request is for.
+#[derive(Clone, Debug)]
+pub enum Identified {
+    /// A central host: no tenant.
+    Central,
+    /// A `ready` tenant.
+    Tenant(Arc<Tenant>),
+}
+
+/// Identifies the tenant of an HTTP request from its host.
+#[derive(Debug)]
+pub struct Identification {
+    chain: ResolverChain,
+    hosts: Arc<HostPolicy>,
+}
+
+impl Identification {
+    /// Identification over `chain`, with `hosts` naming the central domains.
+    #[must_use]
+    pub fn new(chain: ResolverChain, hosts: Arc<HostPolicy>) -> Self {
+        Self { chain, hosts }
+    }
+
+    /// The tenant of `request`, or central.
+    ///
+    /// # Errors
+    ///
+    /// * [`TenancyError::TenantNotFound`] (404): the host does not parse, no resolver matched, or
+    ///   the tenant is `deleted` (indistinguishable from an unknown one).
+    /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning`,
+    ///   `failed` or `suspended`.
+    /// * [`TenancyError::AmbiguousTenant`] (400) and every resolver error, unchanged.
+    pub async fn identify(&self, request: &Request) -> Result<Identified, TenancyError> {
+        let Some(host) = request_host(request) else {
+            return Err(TenancyError::TenantNotFound);
+        };
+        if self.hosts.is_central(&host) {
+            return Ok(Identified::Central);
+        }
+        match self.chain.resolve(request).await? {
+            Some(resolution) => gate(resolution.tenant),
+            None => Err(TenancyError::TenantNotFound),
+        }
+    }
+}
+
+/// The status gate: which tenants are served.
+fn gate(tenant: Tenant) -> Result<Identified, TenancyError> {
+    match tenant.status {
+        TenantStatus::Ready => Ok(Identified::Tenant(Arc::new(tenant))),
+        TenantStatus::Deleted => Err(TenancyError::TenantNotFound),
+        status @ (TenantStatus::Pending
+        | TenantStatus::Provisioning
+        | TenantStatus::Failed
+        | TenantStatus::Suspended) => Err(TenancyError::TenantUnavailable { status }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{Identification, Identified};
+    use crate::domain::DomainName;
+    use crate::error::TenancyError;
+    use crate::resolve::testing::{forwarded, request, without_host};
+    use crate::resolve::{HostPolicy, Resolution, Resolver, ResolverChain};
+    use crate::status::TenantStatus;
+    use crate::tenant::Tenant;
+    use crate::util::BoxFuture;
+
+    #[derive(Clone)]
+    enum Behaviour {
+        Nothing,
+        Tenant(&'static str, TenantStatus),
+        Disagree,
+        Panics,
+    }
+
+    struct Fake {
+        behaviour: Behaviour,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Resolver for Fake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn trusted(&self) -> bool {
+            true
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            _request: &'a laravel::http::Request,
+        ) -> BoxFuture<'a, Result<Option<Resolution>, TenancyError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match &self.behaviour {
+                    Behaviour::Nothing => Ok(None),
+                    Behaviour::Tenant(id, status) => {
+                        let mut tenant = Tenant::for_tests(id);
+                        tenant.status = *status;
+                        Ok(Some(Resolution {
+                            tenant,
+                            source: "fake",
+                        }))
+                    }
+                    Behaviour::Disagree => Err(TenancyError::AmbiguousTenant {
+                        sources: vec!["a", "b"],
+                    }),
+                    Behaviour::Panics => panic!("the chain must not run for a central host"),
+                }
+            })
+        }
+    }
+
+    fn identification(behaviour: Behaviour) -> (Identification, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver: Arc<dyn Resolver> = Arc::new(Fake {
+            behaviour,
+            calls: Arc::clone(&calls),
+        });
+        let chain = ResolverChain::try_new(vec![resolver]).unwrap();
+        let hosts = HostPolicy::new(vec![DomainName::parse("app.test").unwrap()]);
+        (Identification::new(chain, Arc::new(hosts)), calls)
+    }
+
+    async fn identify(behaviour: Behaviour, host: &str) -> Result<Identified, TenancyError> {
+        identification(behaviour).0.identify(&request(host)).await
+    }
+
+    fn ready(id: &'static str) -> Behaviour {
+        Behaviour::Tenant(id, TenantStatus::Ready)
+    }
+
+    #[tokio::test]
+    async fn exact_central_host_is_central_without_running_the_chain() {
+        let (identification, calls) = identification(Behaviour::Panics);
+        for host in ["app.test", "APP.test", "app.test:8000", "app.test."] {
+            let outcome = identification.identify(&request(host)).await;
+            assert!(
+                matches!(outcome, Ok(Identified::Central)),
+                "{host}: {outcome:?}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unparsable_host_is_not_found_never_central() {
+        let (identification, calls) = identification(ready("acme"));
+        let empty = laravel::axum::http::Request::builder()
+            .uri("/")
+            .header("host", "")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        let mut requests = vec![
+            request("[::1]"),
+            request("[::1]:8000"),
+            request("evil.test:@app.test"),
+            request("a_b.app.test"),
+            request("a..app.test"),
+            request("-a.app.test"),
+            laravel::http::Request::from_http(empty),
+            without_host(),
+        ];
+        requests.push(request("app.test.."));
+        for request in &requests {
+            let outcome = identification.identify(request).await;
+            assert!(
+                matches!(outcome, Err(TenancyError::TenantNotFound)),
+                "{}: {outcome:?}",
+                request.host()
+            );
+        }
+        // None of these reached a resolver that would have answered `acme`.
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unknown_host_is_not_found() {
+        for host in [
+            "unknown.example.test",
+            "127.0.0.1",
+            "localhost",
+            "evilapp.test",
+            "app.test.evil.com",
+        ] {
+            let outcome = identification(Behaviour::Nothing)
+                .0
+                .identify(&request(host))
+                .await;
+            assert!(
+                matches!(outcome, Err(TenancyError::TenantNotFound)),
+                "{host}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_tenant_is_returned() {
+        let outcome = identify(ready("acme"), "acme.app.test").await.unwrap();
+        match outcome {
+            Identified::Tenant(tenant) => assert_eq!(tenant.id.as_str(), "acme"),
+            Identified::Central => panic!("a ready tenant must not be central"),
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_tenant_is_not_found() {
+        let outcome = identify(
+            Behaviour::Tenant("acme", TenantStatus::Deleted),
+            "acme.app.test",
+        )
+        .await;
+        assert!(
+            matches!(outcome, Err(TenancyError::TenantNotFound)),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn suspended_is_unavailable_with_its_status() {
+        let outcome = identify(
+            Behaviour::Tenant("acme", TenantStatus::Suspended),
+            "acme.app.test",
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                Err(TenancyError::TenantUnavailable {
+                    status: TenantStatus::Suspended
+                })
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_provisioning_and_failed_are_unavailable() {
+        for status in [
+            TenantStatus::Pending,
+            TenantStatus::Provisioning,
+            TenantStatus::Failed,
+        ] {
+            let outcome = identify(Behaviour::Tenant("acme", status), "acme.app.test").await;
+            match outcome {
+                Err(TenancyError::TenantUnavailable { status: seen }) => assert_eq!(seen, status),
+                other => panic!("{status}: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_ready_is_served() {
+        for status in TenantStatus::ALL {
+            let outcome = identify(Behaviour::Tenant("acme", status), "acme.app.test").await;
+            assert_eq!(
+                matches!(outcome, Ok(Identified::Tenant(_))),
+                status.is_ready(),
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_chain_result_propagates_as_ambiguous() {
+        let outcome = identify(Behaviour::Disagree, "acme.app.test").await;
+        assert!(
+            matches!(outcome, Err(TenancyError::AmbiguousTenant { .. })),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn central_subdomain_without_a_tenant_is_not_found() {
+        for host in ["nope.app.test", "a.b.app.test"] {
+            let outcome = identify(Behaviour::Nothing, host).await;
+            assert!(
+                matches!(outcome, Err(TenancyError::TenantNotFound)),
+                "{host}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_host_is_whatever_request_host_says() {
+        // Without the kernel in front, `Request::host` honours `X-Forwarded-Host`: the
+        // identification must follow `host()` and nothing else (the kernel strips the header of
+        // an untrusted peer before any middleware runs; see tests/identification.rs).
+        let (identification, _) = identification(ready("acme"));
+        let outcome = identification
+            .identify(&forwarded("evil.test", "app.test"))
+            .await;
+        assert!(matches!(outcome, Ok(Identified::Central)), "{outcome:?}");
+    }
+}
