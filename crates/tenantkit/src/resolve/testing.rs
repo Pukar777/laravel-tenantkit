@@ -30,6 +30,18 @@ pub(crate) fn raw(uri: &str, hosts: &[&str]) -> Request {
     Request::from_http(builder.body(laravel::axum::body::Body::empty()).unwrap())
 }
 
+/// A request with a `Host` header and every value in `lines` as its own `X-Forwarded-Host`
+/// header line, as a trusted proxy would pass them on.
+pub(crate) fn forwarded_lines(host: &str, lines: &[&str]) -> Request {
+    let mut builder = laravel::axum::http::Request::builder()
+        .uri("/")
+        .header("host", host);
+    for line in lines {
+        builder = builder.header("x-forwarded-host", *line);
+    }
+    Request::from_http(builder.body(laravel::axum::body::Body::empty()).unwrap())
+}
+
 fn build(host: Option<&str>, forwarded_host: Option<&str>) -> Request {
     let mut builder = laravel::axum::http::Request::builder().uri("/");
     if let Some(host) = host {

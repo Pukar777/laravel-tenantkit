@@ -13,6 +13,9 @@ const MAX_PORT_DIGITS: usize = 5;
 /// What `Request::host` reports when the request has no usable host.
 const LOCALHOST: &str = "localhost";
 
+/// The proxy header the framework's `Request::host` prefers over `Host`.
+const X_FORWARDED_HOST: &str = "x-forwarded-host";
+
 /// Normalises the host of a request into a [`DomainName`], or `None` when it is not a plain
 /// ASCII host name.
 ///
@@ -73,7 +76,14 @@ pub(crate) fn request_host(request: &Request) -> Option<DomainName> {
 /// HTTP/1.1 and from `:authority` in HTTP/2. A proxy or CDN may route or authenticate on the
 /// other value, so such a request is refused (fail closed) rather than served by one of them.
 /// One side that does not parse while the other does is a disagreement too.
+///
+/// `X-Forwarded-Host` (which only reaches here from a trusted proxy: the kernel strips it from
+/// every other peer) must be one value on one line. The framework uses the first line and the
+/// first entry of a list, which is the client's own value behind a proxy that appends.
 pub(crate) fn host_is_ambiguous(request: &Request) -> bool {
+    if forwarded_host_is_ambiguous(request) {
+        return true;
+    }
     let mut headers = request
         .headers()
         .get_all(laravel::http::header::HOST)
@@ -87,6 +97,15 @@ pub(crate) fn host_is_ambiguous(request: &Request) -> bool {
     };
     let header = header.to_str().ok().and_then(normalize_host);
     header != normalize_host(authority.as_str())
+}
+
+/// More than one `X-Forwarded-Host` line, or a comma-separated list in one line.
+fn forwarded_host_is_ambiguous(request: &Request) -> bool {
+    let mut lines = request.headers().get_all(X_FORWARDED_HOST).iter();
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    lines.next().is_some() || first.as_bytes().contains(&b',')
 }
 
 /// Whether the `Host` header or the URI authority of `request` is `localhost`.
@@ -124,7 +143,7 @@ fn strip_port(host: &str) -> &str {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::{host_is_ambiguous, normalize_host, request_host};
-    use crate::resolve::testing::{forwarded, raw, request, without_host};
+    use crate::resolve::testing::{forwarded, forwarded_lines, raw, request, without_host};
 
     #[test]
     fn a_repeated_host_header_is_ambiguous() {
@@ -152,6 +171,22 @@ mod tests {
             "http://[::1]/x",
             &["acme.app.test"]
         )));
+    }
+
+    #[test]
+    fn a_forwarded_host_list_or_repeated_line_is_ambiguous() {
+        // An appending proxy puts the client's own value first, and the framework uses it.
+        for request in [
+            forwarded("app.test", "globex.app.test, acme.app.test"),
+            forwarded("app.test", "globex.app.test,acme.app.test"),
+            forwarded("app.test", ", acme.app.test"),
+            forwarded_lines("app.test", &["globex.app.test", "acme.app.test"]),
+            forwarded_lines("app.test", &["acme.app.test", "acme.app.test"]),
+        ] {
+            assert!(host_is_ambiguous(&request), "{:?}", request.headers());
+        }
+        // One forwarded value is what a trusted, overwriting proxy sends.
+        assert!(!host_is_ambiguous(&forwarded("app.test", "acme.app.test")));
     }
 
     #[test]

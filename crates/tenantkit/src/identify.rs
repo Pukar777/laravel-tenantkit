@@ -48,8 +48,9 @@ impl Identification {
     /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning`,
     ///   `failed` or `suspended`.
     /// * [`TenancyError::AmbiguousTenant`] (400): the request names its host ambiguously (a
-    ///   repeated `Host` header, or a `Host` that disagrees with the URI authority or HTTP/2
-    ///   `:authority`), checked before anything else; or the resolvers disagree.
+    ///   repeated `Host` header, a `Host` that disagrees with the URI authority or HTTP/2
+    ///   `:authority`, or more than one `X-Forwarded-Host` value), checked before anything
+    ///   else; or the resolvers disagree.
     /// * Every other resolver error, unchanged.
     pub async fn identify(&self, request: &Request) -> Result<Identified, TenancyError> {
         if host_is_ambiguous(request) {
@@ -91,7 +92,7 @@ mod tests {
     use super::{Identification, Identified};
     use crate::domain::DomainName;
     use crate::error::TenancyError;
-    use crate::resolve::testing::{forwarded, raw, request, without_host};
+    use crate::resolve::testing::{forwarded, forwarded_lines, raw, request, without_host};
     use crate::resolve::{HostPolicy, Resolution, Resolver, ResolverChain};
     use crate::status::TenantStatus;
     use crate::tenant::Tenant;
@@ -333,6 +334,8 @@ mod tests {
             raw("/", &["acme.app.test", "app.test"]),
             raw("http://acme.app.test/", &["app.test"]),
             raw("http://app.test/", &["acme.app.test"]),
+            forwarded("app.test", "evil.app.test, acme.app.test"),
+            forwarded_lines("app.test", &["evil.app.test", "acme.app.test"]),
         ] {
             let outcome = identification.identify(&request).await;
             assert!(
