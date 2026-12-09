@@ -84,7 +84,10 @@ fn pg_url_rejects_other_schemes_and_garbage_without_echoing_the_input() {
     ];
     for input in inputs {
         let error = pg_tenant_url(input, "tenant_acme").unwrap_err();
-        assert!(matches!(error, TenancyError::Config(_)), "{input}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Config(_)),
+            "{input}: {error:?}"
+        );
         let text = format!("{error} {error:?}");
         assert!(!text.contains("Sup3rS3cret"), "{input}: {text}");
         assert!(!text.contains("admin"), "{input}: {text}");
@@ -121,11 +124,16 @@ fn pg_descriptor_excludes_the_password() {
 #[test]
 fn pg_descriptor_and_credentials_follow_query_overrides() {
     // sqlx lets `host`, `port`, `user` and `password` parameters override the URL parts.
-    let base = pg_targets("postgres://u:p@h:1/c").target(&tenant("acme")).unwrap();
+    let base = pg_targets("postgres://u:p@h:1/c")
+        .target(&tenant("acme"))
+        .unwrap();
     let overridden = pg_targets("postgres://u:p@h:1/c?host=other&port=2&user=v&password=q")
         .target(&tenant("acme"))
         .unwrap();
-    assert_eq!(overridden.fingerprint.descriptor(), "pg:tenant_acme@other:2");
+    assert_eq!(
+        overridden.fingerprint.descriptor(),
+        "pg:tenant_acme@other:2"
+    );
     assert_ne!(base.fingerprint, overridden.fingerprint);
 }
 
@@ -136,15 +144,22 @@ fn different_tenants_get_different_urls_and_fingerprints() {
     let beta = targets.target(&tenant("beta")).unwrap();
     assert_ne!(url_of(&acme), url_of(&beta));
     assert_ne!(acme.fingerprint, beta.fingerprint);
-    assert_eq!(acme.fingerprint, targets.target(&tenant("acme")).unwrap().fingerprint);
+    assert_eq!(
+        acme.fingerprint,
+        targets.target(&tenant("acme")).unwrap().fingerprint
+    );
     assert!(url_of(&acme).contains("/tenant_acme?"));
     assert!(url_of(&beta).contains("/tenant_beta?"));
 }
 
 #[test]
 fn a_changed_password_changes_the_fingerprint() {
-    let old = pg_targets("postgres://u:old@h/c").target(&tenant("acme")).unwrap();
-    let new = pg_targets("postgres://u:new@h/c").target(&tenant("acme")).unwrap();
+    let old = pg_targets("postgres://u:old@h/c")
+        .target(&tenant("acme"))
+        .unwrap();
+    let new = pg_targets("postgres://u:new@h/c")
+        .target(&tenant("acme"))
+        .unwrap();
     assert_ne!(old.fingerprint, new.fingerprint);
 }
 
@@ -220,7 +235,7 @@ fn mysql_template_is_unsupported() {
             &url_source("mysql://u:p@h/db"),
             &TenancyConfig::default(),
             Path::new("/unused"),
-        Path::new("/"),
+            Path::new("/"),
         )
         .unwrap_err();
         assert!(matches!(error, TenancyError::Unsupported(_)), "{error:?}");
@@ -247,7 +262,10 @@ async fn sqlite_target_does_not_create_missing_files() {
     let Source::Sqlite(options) = &target.config.source else {
         panic!("expected typed SQLite options");
     };
-    assert!(options.connect().await.is_err(), "a missing file must not open");
+    assert!(
+        options.connect().await.is_err(),
+        "a missing file must not open"
+    );
     assert!(!dir.path().join("acme.sqlite").exists());
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     let expected = dir.path().canonicalize().unwrap().join("acme.sqlite");
@@ -294,9 +312,15 @@ fn a_tenant_never_resolves_to_the_central_pg_database() {
     for template in templates {
         let targets = pg_targets(template);
 
-        let error = targets.target(&tenant("acme")).err().expect("the target must be refused");
+        let error = targets
+            .target(&tenant("acme"))
+            .err()
+            .expect("the target must be refused");
 
-        assert!(matches!(error, TenancyError::Registry(_)), "{template}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Registry(_)),
+            "{template}: {error:?}"
+        );
         let text = format!("{error} {error:?}");
         assert!(!text.contains("tenant_acme"), "{text}");
         assert!(!text.contains("Sup3rS3cret"), "{text}");
@@ -314,17 +338,23 @@ fn a_cannot_be_a_base_template_is_rejected() {
     // `set_path` does nothing on such a URL: every tenant would keep the template database.
     for template in ["postgres:u:Sup3rS3cret@h/db", "postgres:Sup3rS3cret"] {
         let error = pg_tenant_url(template, "tenant_acme").unwrap_err();
-        assert!(matches!(error, TenancyError::Config(_)), "{template}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Config(_)),
+            "{template}: {error:?}"
+        );
         assert!(!format!("{error}").contains("Sup3rS3cret"));
         let error = TemplateTargets::from_source(
             Driver::Postgres,
             &url_source(template),
             &TenancyConfig::default(),
             Path::new("/unused"),
-        Path::new("/"),
+            Path::new("/"),
         )
         .unwrap_err();
-        assert!(matches!(error, TenancyError::Config(_)), "{template}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Config(_)),
+            "{template}: {error:?}"
+        );
     }
 }
 
@@ -333,8 +363,12 @@ fn credentials_are_keyed_as_separate_fields() {
     assert_ne!(credentials_key("a", "b:c"), credentials_key("a:b", "c"));
     assert_ne!(credentials_key("ab", "c"), credentials_key("a", "bc"));
     assert_eq!(credentials_key("a", "b"), credentials_key("a", "b"));
-    let left = pg_targets("postgres://a:b%3Ac@h/c").target(&tenant("acme")).unwrap();
-    let right = pg_targets("postgres://a%3Ab:c@h/c").target(&tenant("acme")).unwrap();
+    let left = pg_targets("postgres://a:b%3Ac@h/c")
+        .target(&tenant("acme"))
+        .unwrap();
+    let right = pg_targets("postgres://a%3Ab:c@h/c")
+        .target(&tenant("acme"))
+        .unwrap();
     assert_ne!(left.fingerprint, right.fingerprint);
 }
 
@@ -415,8 +449,7 @@ fn a_sqlite_dir_containing_the_central_file_is_rejected() {
     }
     // Through a URL template as well.
     let url = format!("sqlite://{}?mode=rwc", central.display());
-    let error =
-        sqlite_targets_in(Path::new("/"), &url_source(&url), root.path()).unwrap_err();
+    let error = sqlite_targets_in(Path::new("/"), &url_source(&url), root.path()).unwrap_err();
     assert!(matches!(error, TenancyError::Registry(_)), "{error:?}");
     // A sibling directory, and an in-memory template, are fine.
     let sibling = root.path().join("tenants");
@@ -443,7 +476,10 @@ fn a_relative_template_is_resolved_against_the_base_path_not_the_cwd() {
         // The tenant directory, absolute or relative to the same base, is the central one.
         for dir in [base.path().join("db"), PathBuf::from("db")] {
             let error = sqlite_targets_in(base.path(), source, &dir).unwrap_err();
-            assert!(matches!(error, TenancyError::Registry(_)), "{source:?} {dir:?}: {error:?}");
+            assert!(
+                matches!(error, TenancyError::Registry(_)),
+                "{source:?} {dir:?}: {error:?}"
+            );
         }
         // A relative tenant directory is created under the base path, not the cwd.
         let targets = sqlite_targets_in(base.path(), source, Path::new("tenants")).unwrap();
@@ -467,7 +503,10 @@ fn dot_dot_through_a_missing_directory_cannot_reach_the_central_file() {
     let deeper = db.join("missing").join("..");
     for dir in [through_missing.clone(), deeper] {
         let error = sqlite_targets(&db.join("app.sqlite"), &dir).unwrap_err();
-        assert!(matches!(error, TenancyError::Registry(_)), "{dir:?}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Registry(_)),
+            "{dir:?}: {error:?}"
+        );
     }
     // The same through the template's own path.
     let central = through_missing.join("app.sqlite");
@@ -498,7 +537,10 @@ fn a_symlinked_tenant_directory_is_canonicalized_and_compared_resolved() {
     std::fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(&real, &other).unwrap();
     let targets = sqlite_targets(&db.join("app.sqlite"), &other).unwrap();
-    assert_eq!(targets.sqlite_directory(), Some(real.canonicalize().unwrap().as_path()));
+    assert_eq!(
+        targets.sqlite_directory(),
+        Some(real.canonicalize().unwrap().as_path())
+    );
     let target = targets.target(&tenant("acme")).unwrap();
     assert!(!target.fingerprint.descriptor().contains("other"));
 }
@@ -512,11 +554,17 @@ fn a_template_created_after_construction_is_still_refused() {
     // Neither the template file nor its directory exists yet.
     let targets = sqlite_targets(&central, &tenants).unwrap();
     assert!(!central.exists());
-    assert!(!central.parent().unwrap().exists(), "construction creates nothing for the template");
+    assert!(
+        !central.parent().unwrap().exists(),
+        "construction creates nothing for the template"
+    );
     // The tenant's file is a link to where the central database will be: SQLite would follow
     // it, so it is refused even before the central file exists.
     std::os::unix::fs::symlink(&central, tenants.join("app.sqlite")).unwrap();
-    assert!(matches!(refused(&targets, "app"), TenancyError::Registry(_)));
+    assert!(matches!(
+        refused(&targets, "app"),
+        TenancyError::Registry(_)
+    ));
 
     std::fs::create_dir_all(central.parent().unwrap()).unwrap();
     std::fs::write(&central, b"CENTRAL-DATA").unwrap();
@@ -526,7 +574,10 @@ fn a_template_created_after_construction_is_still_refused() {
     // A hard link made after the file appeared is refused as well.
     std::fs::remove_file(tenants.join("app.sqlite")).unwrap();
     std::fs::hard_link(&central, tenants.join("app.sqlite")).unwrap();
-    assert!(matches!(refused(&targets, "app"), TenancyError::Registry(_)));
+    assert!(matches!(
+        refused(&targets, "app"),
+        TenancyError::Registry(_)
+    ));
     assert!(targets.target(&tenant("beta")).is_ok());
 }
 
@@ -551,14 +602,20 @@ fn framework_sqlite_url_options_are_accepted() {
         assert!(targets.target(&tenant("acme")).is_ok(), "{query}");
         // And the central file is still recognised through such a URL.
         let error = sqlite_targets_in(Path::new("/"), &source, root.path()).unwrap_err();
-        assert!(matches!(error, TenancyError::Registry(_)), "{query}: {error:?}");
+        assert!(
+            matches!(error, TenancyError::Registry(_)),
+            "{query}: {error:?}"
+        );
     }
 }
 
 #[test]
 fn an_empty_dbname_parameter_is_treated_as_absent() {
     let targets = pg_targets("postgres://u:p@h/tenant_acme?dbname=");
-    let error = targets.target(&tenant("acme")).err().expect("the path is the central database");
+    let error = targets
+        .target(&tenant("acme"))
+        .err()
+        .expect("the path is the central database");
     assert!(matches!(error, TenancyError::Registry(_)), "{error:?}");
     // The empty parameter is removed from the tenant's URL like any other `dbname`.
     let url = pg_tenant_url("postgres://u:p@h/central?dbname=", "tenant_acme").unwrap();

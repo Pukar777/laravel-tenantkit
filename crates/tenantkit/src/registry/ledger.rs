@@ -97,9 +97,7 @@ impl Ledger {
         let mut candidates: Vec<(&TenantId, u64)> = self
             .entries
             .iter()
-            .filter(|(id, entry)| {
-                *id != protect && entry.in_flight.load(Ordering::Acquire) == 0
-            })
+            .filter(|(id, entry)| *id != protect && entry.in_flight.load(Ordering::Acquire) == 0)
             .map(|(id, entry)| (id, entry.last_used))
             .collect();
         candidates.sort_by_key(|&(_, last_used)| last_used);
@@ -197,7 +195,10 @@ mod tests {
         let after = ledger.insert(id("aaa"), "tenant:aaa".to_owned(), fp("moved"));
 
         assert_eq!(ledger.len(), 2);
-        assert!(Arc::ptr_eq(&before, &after), "the in-flight counter is shared");
+        assert!(
+            Arc::ptr_eq(&before, &after),
+            "the in-flight counter is shared"
+        );
         assert_eq!(ledger.in_flight(&id("aaa")), Some(1));
         assert_eq!(ledger.get(&id("aaa")), Some(&fp("moved")));
         // The replacement counts as a use: `bbb` is now the oldest.
@@ -230,6 +231,9 @@ mod tests {
         let held = hold(&mut ledger, "aaa");
         assert_eq!(ledger.evictable_overflow(1, &id("ccc")), [id("bbb")]);
         held.fetch_sub(1, Ordering::AcqRel);
-        assert_eq!(ledger.evictable_overflow(1, &id("ccc")), [id("bbb"), id("aaa")]);
+        assert_eq!(
+            ledger.evictable_overflow(1, &id("ccc")),
+            [id("bbb"), id("aaa")]
+        );
     }
 }

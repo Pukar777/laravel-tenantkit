@@ -109,7 +109,10 @@ fn validate_database_name(name: &str) -> Result<(), TenancyError> {
 
 /// `CREATE DATABASE "<name>"`. The caller validated `name`; it is quoted regardless.
 fn create_database_sql(name: &str) -> String {
-    format!("CREATE DATABASE {}", identifier::quote(Driver::Postgres, name))
+    format!(
+        "CREATE DATABASE {}",
+        identifier::quote(Driver::Postgres, name)
+    )
 }
 
 /// `DROP DATABASE IF EXISTS "<name>" WITH (FORCE)` (PostgreSQL 13 or newer).
@@ -183,7 +186,13 @@ mod tests {
 
     #[test]
     fn tenant_database_names_are_valid_identifiers() {
-        for id in ["acme", "a_b", "abc_", "a00", &format!("a{}", "b".repeat(39))] {
+        for id in [
+            "acme",
+            "a_b",
+            "abc_",
+            "a00",
+            &format!("a{}", "b".repeat(39)),
+        ] {
             let tenant = Tenant::for_tests(id);
             let name = checked_database_name(&tenant).unwrap();
             assert_eq!(name, format!("tenant_{id}"));

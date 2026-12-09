@@ -14,9 +14,9 @@ use laravel::db::{AnyConnection, Driver};
 use laravel::time::ExactDuration;
 use url::Url;
 
+use super::fingerprint::Fingerprint;
 #[cfg(feature = "sqlite")]
 use super::sqlite_paths;
-use super::fingerprint::Fingerprint;
 use super::{TargetResolver, TenantTarget};
 use crate::config::TenancyConfig;
 use crate::error::TenancyError;
@@ -205,8 +205,13 @@ fn pg_target_parts(template_url: &str, database: &str) -> Result<PgParts, Tenanc
     let overrides = PgOverrides::read(&url);
     url.set_path(&format!("/{database}"));
     strip_dbname(&mut url);
-    let host = overrides.host.unwrap_or_else(|| url.host_str().unwrap_or("").to_owned());
-    let port = overrides.port.or_else(|| url.port()).unwrap_or(PG_DEFAULT_PORT);
+    let host = overrides
+        .host
+        .unwrap_or_else(|| url.host_str().unwrap_or("").to_owned());
+    let port = overrides
+        .port
+        .or_else(|| url.port())
+        .unwrap_or(PG_DEFAULT_PORT);
     let user = overrides.user.unwrap_or_else(|| url.username().to_owned());
     let password = overrides
         .password
@@ -254,7 +259,9 @@ fn pg_template_database(template_url: &str) -> Result<String, TenancyError> {
     if !path.is_empty() {
         return Ok(path);
     }
-    Ok(overrides.user.unwrap_or_else(|| percent_decode(url.username())))
+    Ok(overrides
+        .user
+        .unwrap_or_else(|| percent_decode(url.username())))
 }
 
 /// Decodes `%XX` escapes (invalid escapes are kept as they are).

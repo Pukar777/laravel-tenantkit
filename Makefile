@@ -1,7 +1,12 @@
 .PHONY: check test test-features coverage fmt clean
 
+# `cargo fmt` does not reach modules declared inside a macro (the `cfg_db!` gate), so every
+# source file is also passed to rustfmt directly.
+RUST_SOURCES := $(shell find crates -name '*.rs' -not -path '*/target/*')
+
 check:
 	cargo fmt --all --check
+	rustfmt --edition 2024 --check $(RUST_SOURCES)
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	cargo deny check
 	cargo audit
@@ -19,6 +24,7 @@ coverage:
 
 fmt:
 	cargo fmt --all
+	rustfmt --edition 2024 $(RUST_SOURCES)
 
 clean:
 	cargo clean

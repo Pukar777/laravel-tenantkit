@@ -81,10 +81,7 @@ impl PgAdvisoryLock {
     /// # Errors
     ///
     /// [`TenancyError::Config`] when `admin` is a registered connection or not PostgreSQL.
-    pub fn new(
-        admin: laravel::db::AnyConnection,
-        timeout: Duration,
-    ) -> Result<Self, TenancyError> {
+    pub fn new(admin: laravel::db::AnyConnection, timeout: Duration) -> Result<Self, TenancyError> {
         Ok(Self {
             admin: crate::util::require_pg_admin(admin)?,
             timeout,

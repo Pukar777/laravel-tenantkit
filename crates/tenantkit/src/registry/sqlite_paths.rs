@@ -255,31 +255,55 @@ mod tests {
 
     #[test]
     fn an_absolute_path_stays_and_a_relative_one_joins_the_base() {
-        assert_eq!(resolve("/app", "/data/a.sqlite"), Some("/data/a.sqlite".into()));
-        assert_eq!(resolve("/app", "db/a.sqlite"), Some("/app/db/a.sqlite".into()));
+        assert_eq!(
+            resolve("/app", "/data/a.sqlite"),
+            Some("/data/a.sqlite".into())
+        );
+        assert_eq!(
+            resolve("/app", "db/a.sqlite"),
+            Some("/app/db/a.sqlite".into())
+        );
         assert_eq!(resolve("/app/", "a.sqlite"), Some("/app/a.sqlite".into()));
         // The base is ignored for an absolute path, whatever it is.
-        assert_eq!(resolve("/other", "/data/a.sqlite"), Some("/data/a.sqlite".into()));
+        assert_eq!(
+            resolve("/other", "/data/a.sqlite"),
+            Some("/data/a.sqlite".into())
+        );
     }
 
     #[test]
     fn dot_and_dot_dot_are_resolved_lexically() {
-        assert_eq!(resolve("/app", "./db/./a.sqlite"), Some("/app/db/a.sqlite".into()));
-        assert_eq!(resolve("/app", "db/../a.sqlite"), Some("/app/a.sqlite".into()));
+        assert_eq!(
+            resolve("/app", "./db/./a.sqlite"),
+            Some("/app/db/a.sqlite".into())
+        );
+        assert_eq!(
+            resolve("/app", "db/../a.sqlite"),
+            Some("/app/a.sqlite".into())
+        );
         // The component before `..` need not exist: SQLite does not look at it.
         assert_eq!(
             resolve("/app", "missing/../db/a.sqlite"),
             Some("/app/db/a.sqlite".into())
         );
-        assert_eq!(resolve("/app/x", "../../a.sqlite"), Some("/a.sqlite".into()));
-        assert_eq!(resolve("/app", "/data/x/../../../a.sqlite"), Some("/a.sqlite".into()));
+        assert_eq!(
+            resolve("/app/x", "../../a.sqlite"),
+            Some("/a.sqlite".into())
+        );
+        assert_eq!(
+            resolve("/app", "/data/x/../../../a.sqlite"),
+            Some("/a.sqlite".into())
+        );
     }
 
     #[test]
     fn dot_dot_above_the_root_stays_at_the_root() {
         assert_eq!(resolve("/", "../../a.sqlite"), Some("/a.sqlite".into()));
         assert_eq!(resolve("/app", "/../../a.sqlite"), Some("/a.sqlite".into()));
-        assert_eq!(resolve("/app", "../../../../a.sqlite"), Some("/a.sqlite".into()));
+        assert_eq!(
+            resolve("/app", "../../../../a.sqlite"),
+            Some("/a.sqlite".into())
+        );
     }
 
     #[test]
@@ -314,7 +338,10 @@ mod tests {
         std::fs::create_dir_all(root.join("x/db")).unwrap();
         std::os::unix::fs::symlink(root.join("x/y"), root.join("link")).unwrap();
         std::fs::write(root.join("x/db/app.sqlite"), b"").unwrap();
-        let source = Source::Url(format!("sqlite:{}", root.join("link/../db/app.sqlite").display()));
+        let source = Source::Url(format!(
+            "sqlite:{}",
+            root.join("link/../db/app.sqlite").display()
+        ));
 
         let refused = prepare(&source, &root, &root.join("x/db")).unwrap_err();
         assert!(matches!(refused, TenancyError::Registry(_)), "{refused:?}");
@@ -337,7 +364,10 @@ mod tests {
         std::os::unix::fs::symlink(root.join("b"), root.join("a")).unwrap();
         std::os::unix::fs::symlink(root.join("a"), root.join("b")).unwrap();
         assert_eq!(sqlite_resolve(&root.join("a/app.sqlite")), None);
-        assert!(is_central_file(&root.join("a/app.sqlite"), &root.join("other.sqlite")));
+        assert!(is_central_file(
+            &root.join("a/app.sqlite"),
+            &root.join("other.sqlite")
+        ));
     }
 
     #[test]
