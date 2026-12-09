@@ -20,6 +20,16 @@ pub(crate) fn without_host() -> Request {
     build(None, None)
 }
 
+/// A request with every value in `hosts` as its own `Host` header and `uri` as its target
+/// (absolute form when it carries an authority).
+pub(crate) fn raw(uri: &str, hosts: &[&str]) -> Request {
+    let mut builder = laravel::axum::http::Request::builder().uri(uri);
+    for host in hosts {
+        builder = builder.header("host", *host);
+    }
+    Request::from_http(builder.body(laravel::axum::body::Body::empty()).unwrap())
+}
+
 fn build(host: Option<&str>, forwarded_host: Option<&str>) -> Request {
     let mut builder = laravel::axum::http::Request::builder().uri("/");
     if let Some(host) = host {

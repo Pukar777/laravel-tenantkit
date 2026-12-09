@@ -12,7 +12,7 @@ use std::sync::Arc;
 use laravel::http::Request;
 
 use crate::error::TenancyError;
-use crate::resolve::{HostPolicy, ResolverChain, request_host};
+use crate::resolve::{HostPolicy, ResolverChain, host_is_ambiguous, request_host};
 use crate::status::TenantStatus;
 use crate::tenant::Tenant;
 
@@ -47,8 +47,16 @@ impl Identification {
     ///   the tenant is `deleted` (indistinguishable from an unknown one).
     /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning`,
     ///   `failed` or `suspended`.
-    /// * [`TenancyError::AmbiguousTenant`] (400) and every resolver error, unchanged.
+    /// * [`TenancyError::AmbiguousTenant`] (400): the request names its host ambiguously (a
+    ///   repeated `Host` header, or a `Host` that disagrees with the URI authority or HTTP/2
+    ///   `:authority`), checked before anything else; or the resolvers disagree.
+    /// * Every other resolver error, unchanged.
     pub async fn identify(&self, request: &Request) -> Result<Identified, TenancyError> {
+        if host_is_ambiguous(request) {
+            return Err(TenancyError::AmbiguousTenant {
+                sources: vec!["host header", "uri authority"],
+            });
+        }
         let Some(host) = request_host(request) else {
             return Err(TenancyError::TenantNotFound);
         };
@@ -83,7 +91,7 @@ mod tests {
     use super::{Identification, Identified};
     use crate::domain::DomainName;
     use crate::error::TenancyError;
-    use crate::resolve::testing::{forwarded, request, without_host};
+    use crate::resolve::testing::{forwarded, raw, request, without_host};
     use crate::resolve::{HostPolicy, Resolution, Resolver, ResolverChain};
     use crate::status::TenantStatus;
     use crate::tenant::Tenant;
@@ -316,5 +324,22 @@ mod tests {
             .identify(&forwarded("evil.test", "app.test"))
             .await;
         assert!(matches!(outcome, Ok(Identified::Central)), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_host_is_400_before_any_resolver_or_central_check() {
+        let (identification, calls) = identification(ready("acme"));
+        for request in [
+            raw("/", &["acme.app.test", "app.test"]),
+            raw("http://acme.app.test/", &["app.test"]),
+            raw("http://app.test/", &["acme.app.test"]),
+        ] {
+            let outcome = identification.identify(&request).await;
+            assert!(
+                matches!(outcome, Err(TenancyError::AmbiguousTenant { .. })),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no resolver may run");
     }
 }

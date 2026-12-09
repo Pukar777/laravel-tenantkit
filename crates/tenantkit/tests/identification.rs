@@ -489,7 +489,6 @@ async fn hosts_that_are_not_ours_are_404_and_never_central(app: Application) {
         "localhost:3000",
         "acme.app.test:@evil.test",
         "acme.app.test@evil.test",
-        "acme.app.test/evil",
         "acme.app.test:80:90",
         "acme.app.test:abc",
         "acme.app.test..",
@@ -505,6 +504,19 @@ async fn hosts_that_are_not_ours_are_404_and_never_central(app: Application) {
         assert_ne!(response.text(), "central", "{host:?}");
         assert!(!response.text().starts_with("tenant:"), "{host:?}");
     }
+    assert_eq!(hits().await, 0);
+}
+
+#[laravel::test(app = create)]
+async fn a_host_that_disagrees_with_the_request_authority_is_400(app: Application) {
+    let _harness = standard(&app).await;
+    // The test client builds the request URI from the Host header, so this Host does not
+    // parse while the authority (`acme.app.test`) does: two different names, refused.
+    let response = with_host(&app, "acme.app.test/evil").await;
+    response.assert_status(400);
+    assert_ne!(response.text(), "central");
+    assert!(!response.text().starts_with("tenant:"));
+    assert!(!response.text().contains("acme"));
     assert_eq!(hits().await, 0);
 }
 

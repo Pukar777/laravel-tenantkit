@@ -67,6 +67,28 @@ pub(crate) fn request_host(request: &Request) -> Option<DomainName> {
     Some(host)
 }
 
+/// Whether the request names its host more than once in ways that disagree: a repeated `Host`
+/// header (RFC 9112 requires exactly one), or a `Host` header that differs from the URI
+/// authority after normalisation. The authority comes from an absolute-form request line in
+/// HTTP/1.1 and from `:authority` in HTTP/2. A proxy or CDN may route or authenticate on the
+/// other value, so such a request is refused (fail closed) rather than served by one of them.
+/// One side that does not parse while the other does is a disagreement too.
+pub(crate) fn host_is_ambiguous(request: &Request) -> bool {
+    let mut headers = request
+        .headers()
+        .get_all(laravel::http::header::HOST)
+        .iter();
+    let first = headers.next();
+    if headers.next().is_some() {
+        return true;
+    }
+    let (Some(header), Some(authority)) = (first, request.uri().authority()) else {
+        return false;
+    };
+    let header = header.to_str().ok().and_then(normalize_host);
+    header != normalize_host(authority.as_str())
+}
+
 /// Whether the `Host` header or the URI authority of `request` is `localhost`.
 fn names_localhost(request: &Request) -> bool {
     let header = request
@@ -101,8 +123,50 @@ fn strip_port(host: &str) -> &str {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{normalize_host, request_host};
-    use crate::resolve::testing::{forwarded, request, without_host};
+    use super::{host_is_ambiguous, normalize_host, request_host};
+    use crate::resolve::testing::{forwarded, raw, request, without_host};
+
+    #[test]
+    fn a_repeated_host_header_is_ambiguous() {
+        assert!(host_is_ambiguous(&raw(
+            "/",
+            &["acme.app.test", "globex.app.test"]
+        )));
+        // Even two equal values: RFC 9112 requires exactly one Host.
+        assert!(host_is_ambiguous(&raw(
+            "/",
+            &["acme.app.test", "acme.app.test"]
+        )));
+    }
+
+    #[test]
+    fn a_host_that_disagrees_with_the_uri_authority_is_ambiguous() {
+        let disagree = raw("http://acme.app.test/x", &["globex.app.test"]);
+        assert!(host_is_ambiguous(&disagree));
+        // One side that does not parse is a disagreement too (fail closed).
+        assert!(host_is_ambiguous(&raw(
+            "http://acme.app.test/x",
+            &["a@b.test"]
+        )));
+        assert!(host_is_ambiguous(&raw(
+            "http://[::1]/x",
+            &["acme.app.test"]
+        )));
+    }
+
+    #[test]
+    fn agreeing_or_single_sources_are_not_ambiguous() {
+        for request in [
+            request("acme.app.test"),
+            without_host(),
+            raw("http://acme.app.test/x", &[]),
+            // Case, port and a trailing dot are normalised before comparing.
+            raw("http://ACME.app.test:8080/x", &["acme.app.test."]),
+            forwarded("app.test", "acme.app.test"),
+        ] {
+            assert!(!host_is_ambiguous(&request), "{:?}", request.uri());
+        }
+    }
 
     fn host(raw: &str) -> Option<String> {
         normalize_host(raw).map(|name| name.as_str().to_owned())

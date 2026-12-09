@@ -25,7 +25,7 @@ pub(crate) mod testing;
 
 pub use chain::{ChainMode, ResolverChain};
 pub use host::normalize_host;
-pub(crate) use host::request_host;
+pub(crate) use host::{host_is_ambiguous, request_host};
 
 cfg_db! {
     pub use domain::DomainResolver;
