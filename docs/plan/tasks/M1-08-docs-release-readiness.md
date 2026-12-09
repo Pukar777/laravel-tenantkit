@@ -116,4 +116,5 @@ Document, each in the user-facing docs:
 - A destroyed tenant is `deleted` (404) and its id is never provisioned again unless an operator removes the row.
 - The framework cancels a handler when the client disconnects.
 - Release gate: add the testbed required-test list (every `sec_*` and `http_edge_*` passed, no unexpected skips) to the readiness checklist, and consider the SQLite `sec_` stress run.
+- Proxy chains: the edge proxy must **overwrite** `X-Forwarded-Host`, never append. More than one value (a list or repeated lines, even the same value twice) is refused with 400 (package fix after M1-07), so two appending proxies make every request a 400.
 
