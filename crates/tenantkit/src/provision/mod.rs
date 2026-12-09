@@ -254,14 +254,18 @@ impl Provisioning {
         }
     }
 
-    /// Forgets the tenant's pool, then destroys its storage. The tenant's status is not changed
-    /// (the lifecycle arrives with M2).
+    /// Marks the tenant [`TenantStatus::Deleted`], forgets its pool, then destroys its storage.
+    /// From the status change on, identification answers 404 for the tenant's hosts. A deleted
+    /// id is never provisioned again. Retrying after a failed storage drop is safe: an already
+    /// deleted row stays deleted and a missing database or file is not an error.
     ///
     /// # Errors
     ///
     /// [`TenancyError::Provisioning`] when destructive operations are disabled or `confirm` was
     /// made for another tenant, [`TenancyError::Registry`] when the tenant's target is refused
-    /// (it would reach the central database), and the provisioner's error otherwise.
+    /// (it would reach the central database), [`TenancyError::Conflict`] when the tenant is
+    /// being provisioned or its row changed concurrently, and the provisioner's error
+    /// otherwise. Nothing is dropped when any check fails.
     pub async fn destroy(
         &self,
         tenant: &Tenant,
@@ -275,6 +279,9 @@ impl Provisioning {
         require_confirmation(confirm, &tenant.id)?;
         // Never drop what the tenant's target does not own (for example the central database).
         self.registry.check_target(tenant)?;
+        // The row goes to `deleted` before the storage: from here on identification answers
+        // 404, never a 500 on storage that is gone.
+        self.mark_deleted(&tenant.id).await?;
         // The pool goes first: nothing may keep serving a database that is about to disappear.
         self.registry.forget(&tenant.id);
         let destroyed = self.provisioner.destroy(tenant, confirm).await;
@@ -283,6 +290,30 @@ impl Provisioning {
         // re-provisioned tenant, whose target fingerprint is the same).
         self.registry.forget(&tenant.id);
         destroyed
+    }
+
+    /// Moves the tenant's row to [`TenantStatus::Deleted`]. A row that is already deleted (a
+    /// retried destroy) or missing (storage without a row) is left as it is. A tenant being
+    /// provisioned right now is [`TenancyError::Conflict`], as is a row that changed under us.
+    async fn mark_deleted(&self, id: &TenantId) -> Result<(), TenancyError> {
+        let Some(current) = self.repo.find(id).await? else {
+            return Ok(());
+        };
+        match current.status {
+            TenantStatus::Deleted => Ok(()),
+            status if status.can_transition_to(TenantStatus::Deleted) => {
+                if self
+                    .repo
+                    .transition(id, status, TenantStatus::Deleted)
+                    .await?
+                {
+                    Ok(())
+                } else {
+                    Err(TenancyError::Conflict)
+                }
+            }
+            _ => Err(TenancyError::Conflict),
+        }
     }
 }
 

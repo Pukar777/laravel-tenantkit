@@ -256,6 +256,59 @@ async fn destroy_evicts_the_pool_then_removes_the_file(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn destroy_marks_the_tenant_deleted_before_its_storage_goes(app: Application) {
+    migrated(&app).await;
+    let harness = Harness::new(4);
+    let provisioning = harness.provisioning(tenant_migrations(), true);
+    let created = provisioning.create(request("acme", &[])).await.unwrap();
+    assert_eq!(status_of(&harness, "acme").await, Some(TenantStatus::Ready));
+
+    provisioning
+        .destroy(&created, &DropConfirmation::for_tenant(&id("acme")))
+        .await
+        .unwrap();
+
+    // Identification answers 404 for a deleted tenant, never a 500 on missing storage.
+    assert_eq!(
+        status_of(&harness, "acme").await,
+        Some(TenantStatus::Deleted)
+    );
+    assert!(!harness.path("acme").exists());
+    // A deleted id is never provisioned again.
+    let again = provisioning.create(request("acme", &[])).await;
+    assert!(again.is_err(), "{again:?}");
+}
+
+#[laravel::test(app = create)]
+async fn destroy_refuses_a_tenant_that_is_being_provisioned(app: Application) {
+    migrated(&app).await;
+    let harness = Harness::new(4);
+    let provisioning = harness.provisioning(tenant_migrations(), true);
+    let created = provisioning.create(request("acme", &[])).await.unwrap();
+    // Force the row into `provisioning` the way a crashed create leaves it.
+    let central = db::connection("sqlite").unwrap();
+    central
+        .query("UPDATE tenants SET status = 'provisioning' WHERE id = 'acme'")
+        .statement()
+        .await
+        .unwrap();
+
+    let outcome = provisioning
+        .destroy(&created, &DropConfirmation::for_tenant(&id("acme")))
+        .await;
+
+    assert!(
+        matches!(outcome, Err(TenancyError::Conflict)),
+        "{outcome:?}"
+    );
+    assert!(harness.path("acme").is_file(), "storage must be untouched");
+    assert_eq!(
+        status_of(&harness, "acme").await,
+        Some(TenantStatus::Provisioning)
+    );
+}
+
+#[laravel::test(app = create)]
 async fn destroy_is_idempotent_when_the_file_is_missing(app: Application) {
     migrated(&app).await;
     let harness = Harness::new(4);

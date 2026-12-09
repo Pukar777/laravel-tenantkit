@@ -266,8 +266,8 @@ async fn drop_and_reprovision_serves_the_new_database_not_the_old_pool(app: Appl
     assert!(!harness.path("acme").exists());
     // Nothing can reach the destroyed database through the old name any more.
     assert!(db::connection("tenant:acme").is_err());
-    // The central row of a destroyed tenant is removed by the operator before re-provisioning
-    // (the lifecycle arrives with M2).
+    // A destroyed tenant is `deleted`, and a deleted id is never provisioned again: reusing the
+    // id needs the operator to remove the row first.
     db::connection("sqlite")
         .unwrap()
         .query("DELETE FROM tenants WHERE id = 'acme'")
