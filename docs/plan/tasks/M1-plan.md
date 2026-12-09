@@ -2,7 +2,7 @@
 
 Author: Planner (Sonnet high). Date: 2026-12-08. Status: APPROVED by the orchestrator 2026-12-08. R1-R10 accepted; Q1-Q13 planner defaults accepted; R4 tightened and Q14 added (see those rows). ADR-0003 and ADR-0005 amended to match.
 Inputs: `M1-00-planning.md` (16 binding decisions), ADRs 0001-0009, `docs/research/spike-results.md`, `docs/spec/security-scenarios.md`, the framework source at `REG` (see §6).
-Briefs: `M1-01-core-types.md` ... `M1-08-docs-release-readiness.md` in this directory. Each brief is self-contained.
+Briefs: `M1-01-core-types.md` ... `M1-08-docs-release-readiness.md`, then `M1-09-agent-kit.md` (added 2026-12-09 at the owner's request), in this directory. Each brief is self-contained.
 
 `REG` = `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`. Every `file:line` below is relative to it.
 
@@ -613,7 +613,7 @@ Workspace changes (M1-01 does these once): add `tokio`, `serde`, `serde_json`, `
 ## 8. Step order, dependencies and parallelism
 
 ```text
-M1-01 core types ──▶ M1-02 context ──▶ M1-04 registry + provisioning + migrator ──▶ M1-06 provider + boot + commands ──▶ M1-07 testbed ──▶ M1-08 docs
+M1-01 core types ──▶ M1-02 context ──▶ M1-04 registry + provisioning + migrator ──▶ M1-06 provider + boot + commands ──▶ M1-07 testbed ──▶ M1-08 docs ──▶ M1-09 agent kit
         │                                      ▲                                          ▲
         └────▶ M1-03 central migrations + repo ┴──────────▶ M1-05 resolvers + middleware ─┘
 ```
@@ -628,10 +628,11 @@ M1-01 core types ──▶ M1-02 context ──▶ M1-04 registry + provisioning
 | M1-06 | M1-04, M1-05 | Wires everything. |
 | M1-07 | M1-06 | Different repository (`../tenantkit-testbed`). |
 | M1-08 | M1-06, M1-07 | Docs and the readiness checklist. |
+| M1-09 | M1-08 | Agent kit: root `AGENTS.md`, docs bundled in the crate, the `tenantkit` skill, `tenants:install-skill`, and an orchestrator-run agent trial. |
 
 Parallelism rule (agent workflow rule 5 and the planning brief: one package executor at a time): the package repo has **one executor at a time**, so the serial order is **M1-01, M1-02, M1-03, M1-04, M1-05, M1-06**. M1-02 and M1-03 are logically independent, and so are M1-04 and M1-05, but they share `lib.rs` and `Cargo.toml` and must not run concurrently in one worktree. The only safe parallelism is across repositories: the **M1-07 testbed scaffolding that does not need the package API** (TaskBoard migrations, models, routes, the Makefile `PKG_SOURCE` switch, test helpers written against the planned API) can start while M1-05 or M1-06 is in review, but its tests cannot go green until M1-06 is committed. The plan recommends starting M1-07 only after M1-06 PASS to avoid rework; the orchestrator may override.
 
-Reviewer assignment (from decision table): M1-02, M1-04, M1-05 are security-critical (tenant context, connection registry, resolvers): executor Sonnet high, reviewer **Opus**. M1-01 executor Sonnet high (ids feed database names), reviewer Sonnet high. M1-03, M1-06, M1-07, M1-08 executor Sonnet medium, reviewer Sonnet high.
+Reviewer assignment (from decision table): M1-02, M1-04, M1-05 are security-critical (tenant context, connection registry, resolvers): executor Sonnet high, reviewer **Opus**. M1-01 executor Sonnet high (ids feed database names), reviewer Sonnet high. M1-03, M1-06, M1-07, M1-08, M1-09 executor Sonnet medium, reviewer Sonnet high (M1-06 was raised to Sonnet high / Opus by the orchestrator).
 
 Commit after each PASS (agent workflow rule 8): `feat: add TenantId and core types (M1-01)`, and so on. The step briefs never commit.
 

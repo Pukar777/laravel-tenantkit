@@ -105,3 +105,6 @@ Document, each in the user-facing docs:
 - The boot error surface: `Application::boot()` returns the `BootCheckError`, `serve` refuses to bind, commands exit 1.
 - `tenants:create` prints no migration count (accepted deviation); ids with `_` are unreachable by subdomain.
 
+## Orchestrator addition (2026-12-09, for M1-09)
+- Write the user guides under **`crates/tenantkit/docs/`** (`quickstart.md`, `configuration.md`, `limits-and-operations.md`), not `docs/guide/`, so they ship inside the crate as version-matched docs, the way `laravel-rust` ships its docs. `docs/guide/README.md` becomes a short index that links there. Do not exclude `docs/` from the package. M1-09 adds `documentation.md` and the agent skill next to them.
+
