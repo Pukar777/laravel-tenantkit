@@ -23,15 +23,15 @@ const FRAMEWORK_PRAGMAS: [&str; 3] = ["journal_mode", "synchronous", "busy_timeo
 /// The most symbolic links SQLite follows while resolving one path (`SQLITE_MAX_SYMLINK`).
 const MAX_SYMLINKS: usize = 100;
 
-/// The tenant directory and the template's own file, both prepared by [`prepare`].
+/// The tenant directory and the files no tenant may resolve to, prepared by [`prepare`].
 #[derive(Debug)]
 pub(crate) struct SqliteLayout {
     /// The canonical (absolute, symlink-free) directory of the tenant files.
     pub(crate) directory: PathBuf,
-    /// The absolute, **not** normalised path of the template file as the framework opens it
-    /// (base path joined, `..` and links kept for [`sqlite_resolve`]); `None` for an in-memory
-    /// template.
-    pub(crate) central: Option<PathBuf>,
+    /// The absolute, **not** normalised paths of the files the framework opens for the template
+    /// and for the central connection (base path joined, `..` and links kept for
+    /// [`sqlite_resolve`]). In-memory databases have none, and the same file is listed once.
+    pub(crate) central: Vec<PathBuf>,
 }
 
 /// The file `raw` names, as the framework resolves it: an absolute path stays, any other is
@@ -118,28 +118,36 @@ fn unusable_directory() -> TenancyError {
 }
 
 /// Creates the tenant directory, resolves it, and refuses a layout in which a tenant could be
-/// served the template's own file.
+/// served one of `sources`, the template's database or the central one (they are the same
+/// connection unless the application sets a separate template).
 ///
 /// # Errors
 ///
-/// [`TenancyError::Config`] for a template that is not usable, and [`TenancyError::Registry`]
+/// [`TenancyError::Config`] for a source that is not usable, and [`TenancyError::Registry`]
 /// when a directory cannot be created or resolved, or the tenant directory is the directory of
-/// the template file (by its written or its resolved path). No text holds a path.
+/// one of the files (by its written or its resolved path). No text holds a path.
 pub(crate) fn prepare(
-    source: &Source,
+    sources: &[&Source],
     base: &Path,
     directory: &Path,
 ) -> Result<SqliteLayout, TenancyError> {
     let resolved = resolve_sqlite_path(base, directory).ok_or_else(unusable_directory)?;
     std::fs::create_dir_all(&resolved).map_err(|_| unusable_directory())?;
     let directory = resolved.canonicalize().map_err(|_| unusable_directory())?;
-    let central = template_file(source, base)?;
-    if let Some(file) = &central
-        && file_directories(file)?.contains(&directory)
-    {
-        return Err(TenancyError::Registry(
-            "the tenant directory must not contain the template database file".to_owned(),
-        ));
+    let mut central: Vec<PathBuf> = Vec::new();
+    for source in sources {
+        let Some(file) = template_file(source, base)? else {
+            continue;
+        };
+        if file_directories(&file)?.contains(&directory) {
+            return Err(TenancyError::Registry(
+                "the tenant directory must not contain the template or central database file"
+                    .to_owned(),
+            ));
+        }
+        if !central.contains(&file) {
+            central.push(file);
+        }
     }
     Ok(SqliteLayout { directory, central })
 }
@@ -343,15 +351,15 @@ mod tests {
             root.join("link/../db/app.sqlite").display()
         ));
 
-        let refused = prepare(&source, &root, &root.join("x/db")).unwrap_err();
+        let refused = prepare(&[&source], &root, &root.join("x/db")).unwrap_err();
         assert!(matches!(refused, TenancyError::Registry(_)), "{refused:?}");
         // No stray directory at the lexical parent.
         assert!(!root.join("db").exists());
 
         // With a separate tenant directory the layout is accepted, and the tenant file that is
         // really the central file is still recognised.
-        let layout = prepare(&source, &root, &root.join("tenants")).unwrap();
-        let central = layout.central.unwrap();
+        let layout = prepare(&[&source], &root, &root.join("tenants")).unwrap();
+        let central = layout.central.into_iter().next().unwrap();
         assert!(is_central_file(&central, &root.join("x/db/app.sqlite")));
         assert!(!is_central_file(&central, &root.join("tenants/app.sqlite")));
     }

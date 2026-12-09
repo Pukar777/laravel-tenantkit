@@ -92,3 +92,16 @@ Publishing in any form, tags, pushing, a CI configuration, docs.rs build verific
 
 ## Report
 Files created and edited; the full gate table as run (command, exit code, one-line result); the package file list and archive size; every code-adjacent change beyond comments (visibility, `non_exhaustive`), with the reason; every guide statement you could not verify and removed or listed as open; the unresolved owner decisions; anything that makes you think the candidate is **not** ready, stated plainly.
+
+## Orchestrator addition (from the M1-06 Opus review)
+Document, each in the user-facing docs:
+- DB-backed services tenantkit does NOT pin-check: failed jobs (`queue.failed`), job batches, a non-default `database` cache store, feature and workflow stores. Tell users to set `DB_*_CONNECTION` to central explicitly.
+- `TENANCY_TEMPLATE_CONNECTION`: the tenant directory must never contain the central or template SQLite file (boot refuses it); with Postgres, a central database named `tenant_<id>` makes that one id unusable (refused per tenant, not at boot).
+- The framework health route (`/up`) runs outside identification.
+- A DB-touching global middleware installed before tenantkit's runs unscoped.
+- `TENANCY_INSTALL_MIDDLEWARE=false` means the app owns identification (and `CentralDomainsMissing` becomes a warning).
+- Boot creates the SQLite tenant directory.
+- Never recommend `trust_hosts(["*"])` (R4); production custom domains need explicit `trust_hosts([...])` until M2.
+- The boot error surface: `Application::boot()` returns the `BootCheckError`, `serve` refuses to bind, commands exit 1.
+- `tenants:create` prints no migration count (accepted deviation); ids with `_` are unreachable by subdomain.
+

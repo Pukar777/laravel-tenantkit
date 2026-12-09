@@ -17,7 +17,9 @@
 //! [`Provisioning`] with its [`Provisioner`]s, the [`TenantMigrator`] with its
 //! [`MigrationLock`]s, and host-based identification ([`resolve`]: [`HostPolicy`],
 //! [`SubdomainResolver`], [`DomainResolver`], [`ResolverChain`], [`Identification`] and the
-//! [`identify_tenant`] middleware).**
+//! [`identify_tenant`] middleware), and the [`TenancyServiceProvider`] that wires it all together
+//! with the boot checks ([`run_boot_checks`]) and the commands `tenants:create`,
+//! `tenants:list` and `tenants:migrate`.**
 //!
 //! The concepts this crate implements are described in `PROJECT.md` at
 //! the repository root (overview, isolation strategies, tenant
@@ -47,10 +49,13 @@ mod tenant;
 pub mod util;
 
 cfg_db! {
+    pub mod boot;
+    pub mod commands;
     pub mod database;
     pub mod migrate;
     mod migrations;
     pub mod provision;
+    pub mod provider;
     pub mod registry;
     pub mod repository;
 }
@@ -69,7 +74,9 @@ pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
 
 cfg_db! {
+    pub use boot::{BootInputs, BootWarning, run_boot_checks};
     pub use database::DatabaseBootstrapper;
+    pub use provider::TenancyServiceProvider;
     pub use migrate::{MigrationLock, SqliteFileLock, TenantMigrator};
     pub use migrations::central_migrations;
     pub use provision::{CreateTenant, DropConfirmation, Provisioner, Provisioning};

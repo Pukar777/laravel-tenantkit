@@ -152,3 +152,9 @@ Add PG-cell tests for what the package suite only covered on SQLite: the `data` 
 
 Housekeeping: the testbed `app/Cargo.lock` pins `serde` 1.0.229, which is now yanked; run `cargo update -p serde -p serde_derive -p serde_core` first.
 
+## Orchestrator addition (from the M1-06 Opus review)
+17. Live PG: assert the admin handle's `name() == "on-demand"` and that the migration lock's transaction is not ambient on a central transaction the caller holds open (Q5).
+18. Live PG: `destroy` with a separate `TENANCY_TEMPLATE_CONNECTION`; a central database named `tenant_<id>` is refused for that id.
+19. Live PG: concurrent `tenants:create` and `tenants:migrate` of the same id under the advisory lock.
+20. Boot fails for a typed (non-URL) PG template; JSON round-trip of tenant data (K7).
+

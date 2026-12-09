@@ -41,19 +41,26 @@ pub struct TemplateTargets {
 }
 
 enum Kind {
-    /// The template URL, which holds the password: never printed, and the name of the database
-    /// it points at (the central one), which no tenant may resolve to.
+    /// The template URL, which holds the password: never printed, and the names of the databases
+    /// the template and the central connection point at, which no tenant may resolve to.
     Postgres {
         template_url: String,
-        central_database: String,
+        central_databases: Vec<String>,
     },
-    /// The canonical tenant directory and the template's own file (`None` for an in-memory
-    /// template), which no tenant may resolve to.
+    /// The canonical tenant directory and the files of the template and of the central
+    /// connection (none for an in-memory database), which no tenant may resolve to.
     #[cfg(feature = "sqlite")]
     Sqlite {
         directory: PathBuf,
-        central_file: Option<PathBuf>,
+        central_files: Vec<PathBuf>,
     },
+}
+
+/// The connection the application uses for its central data, when it is not the template.
+/// A tenant must never resolve to its database or file either.
+pub(crate) struct CentralSource<'a> {
+    pub(crate) driver: Driver,
+    pub(crate) source: &'a Source,
 }
 
 impl fmt::Debug for TemplateTargets {
@@ -95,9 +102,36 @@ impl TemplateTargets {
         sqlite_dir: &Path,
         base_path: &Path,
     ) -> Result<Self, TenancyError> {
-        Self::from_source(
+        Self::with_central(template, None, config, sqlite_dir, base_path)
+    }
+
+    /// Like [`new`](Self::new), for an application whose central connection is not the template
+    /// (`TENANCY_TEMPLATE_CONNECTION`): `central` is then also a database no tenant may reach.
+    /// Pass `None` when the template is the central connection.
+    ///
+    /// A central connection of another driver than the template cannot collide with a tenant
+    /// and is ignored. For SQLite the tenant directory must not contain the central file and no
+    /// tenant file may be it. For PostgreSQL no tenant database may have the name of the central
+    /// one, on any host (fail closed: the host is not compared).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`new`](Self::new), also for the central connection.
+    pub fn with_central(
+        template: &AnyConnection,
+        central: Option<&AnyConnection>,
+        config: &TenancyConfig,
+        sqlite_dir: &Path,
+        base_path: &Path,
+    ) -> Result<Self, TenancyError> {
+        let central = central.map(|connection| CentralSource {
+            driver: connection.driver(),
+            source: &connection.configuration().source,
+        });
+        Self::from_sources(
             template.driver(),
             &template.configuration().source,
+            central,
             config,
             sqlite_dir,
             base_path,
@@ -115,6 +149,8 @@ impl TemplateTargets {
         }
     }
 
+    // The template alone; the tests that do not care for a separate central connection use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn from_source(
         driver: Driver,
         source: &Source,
@@ -122,9 +158,27 @@ impl TemplateTargets {
         sqlite_dir: &Path,
         base_path: &Path,
     ) -> Result<Self, TenancyError> {
+        Self::from_sources(driver, source, None, config, sqlite_dir, base_path)
+    }
+
+    pub(crate) fn from_sources(
+        driver: Driver,
+        source: &Source,
+        central: Option<CentralSource<'_>>,
+        config: &TenancyConfig,
+        sqlite_dir: &Path,
+        base_path: &Path,
+    ) -> Result<Self, TenancyError> {
+        // Only a central connection of the template's own driver can share its databases.
+        let central = central.filter(|central| central.driver == driver);
         let kind = match driver {
-            Driver::Postgres => postgres_kind(source)?,
-            Driver::Sqlite => sqlite_kind(source, base_path, sqlite_dir)?,
+            Driver::Postgres => postgres_kind(source, central.map(|central| central.source))?,
+            Driver::Sqlite => sqlite_kind(
+                source,
+                central.map(|central| central.source),
+                base_path,
+                sqlite_dir,
+            )?,
             Driver::MySql | Driver::MariaDb => {
                 return Err(TenancyError::Unsupported(
                     "MySQL and MariaDB provisioning arrives in M2".to_owned(),
@@ -144,7 +198,7 @@ impl TemplateTargets {
     }
 }
 
-fn postgres_kind(source: &Source) -> Result<Kind, TenancyError> {
+fn postgres_kind(source: &Source, central: Option<&Source>) -> Result<Kind, TenancyError> {
     let Source::Url(url) = source else {
         return Err(TenancyError::Config(
             "the template connection must be configured with a URL".to_owned(),
@@ -152,24 +206,53 @@ fn postgres_kind(source: &Source) -> Result<Kind, TenancyError> {
     };
     // Fail at construction, not at the first request, when the URL cannot serve as a template.
     pg_target_parts(url, "tenant_probe")?;
+    let mut central_databases = vec![pg_template_database(url)?];
+    if let Some(database) = central.map(pg_source_database).transpose()?.flatten()
+        && !central_databases.contains(&database)
+    {
+        central_databases.push(database);
+    }
     Ok(Kind::Postgres {
         template_url: url.clone(),
-        central_database: pg_template_database(url)?,
+        central_databases,
     })
 }
 
+/// The database a PostgreSQL source points at, as sqlx resolves it. A source that is not
+/// PostgreSQL has none.
+fn pg_source_database(source: &Source) -> Result<Option<String>, TenancyError> {
+    match source {
+        Source::Url(url) => pg_template_database(url).map(Some),
+        #[cfg(feature = "postgres")]
+        Source::Postgres(options) => Ok(Some(
+            options
+                .get_database()
+                .unwrap_or_else(|| options.get_username())
+                .to_owned(),
+        )),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(feature = "sqlite")]
-fn sqlite_kind(source: &Source, base_path: &Path, directory: &Path) -> Result<Kind, TenancyError> {
-    let layout = sqlite_paths::prepare(source, base_path, directory)?;
+fn sqlite_kind(
+    source: &Source,
+    central: Option<&Source>,
+    base_path: &Path,
+    directory: &Path,
+) -> Result<Kind, TenancyError> {
+    let sources: Vec<&Source> = std::iter::once(source).chain(central).collect();
+    let layout = sqlite_paths::prepare(&sources, base_path, directory)?;
     Ok(Kind::Sqlite {
         directory: layout.directory,
-        central_file: layout.central,
+        central_files: layout.central,
     })
 }
 
 #[cfg(not(feature = "sqlite"))]
 fn sqlite_kind(
     _source: &Source,
+    _central: Option<&Source>,
     _base_path: &Path,
     _directory: &Path,
 ) -> Result<Kind, TenancyError> {
@@ -345,32 +428,32 @@ impl TargetResolver for TemplateTargets {
         let mut target = match &self.kind {
             Kind::Postgres {
                 template_url,
-                central_database,
-            } => postgres_target(template_url, central_database, &tenant.id)?,
+                central_databases,
+            } => postgres_target(template_url, central_databases, &tenant.id)?,
             #[cfg(feature = "sqlite")]
             Kind::Sqlite {
                 directory,
-                central_file,
-            } => sqlite_target(directory, central_file.as_deref(), &tenant.id)?,
+                central_files,
+            } => sqlite_target(directory, central_files, &tenant.id)?,
         };
         self.apply_pool_settings(&mut target.config);
         Ok(target)
     }
 }
 
-/// The refusal for a tenant that would reach the template's own database. The text names no
-/// database, file or URL.
+/// The refusal for a tenant that would reach the template's or the central database. The text
+/// names no database, file or URL.
 fn central_collision() -> TenancyError {
     TenancyError::Registry("the tenant resolves to the central database".to_owned())
 }
 
 fn postgres_target(
     template_url: &str,
-    central_database: &str,
+    central_databases: &[String],
     id: &TenantId,
 ) -> Result<TenantTarget, TenancyError> {
     let database = naming::database_name(id);
-    if database == central_database {
+    if central_databases.contains(&database) {
         return Err(central_collision());
     }
     let parts = pg_target_parts(template_url, &database)?;
@@ -386,13 +469,16 @@ fn postgres_target(
 #[cfg(feature = "sqlite")]
 fn sqlite_target(
     directory: &Path,
-    central_file: Option<&Path>,
+    central_files: &[PathBuf],
     id: &TenantId,
 ) -> Result<TenantTarget, TenancyError> {
     use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 
     let path = crate::util::contained_path(directory, &naming::sqlite_file_name(id))?;
-    if central_file.is_some_and(|central| sqlite_paths::is_central_file(central, &path)) {
+    if central_files
+        .iter()
+        .any(|central| sqlite_paths::is_central_file(central, &path))
+    {
         return Err(central_collision());
     }
     let options = SqliteConnectOptions::new()

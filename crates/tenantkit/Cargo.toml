@@ -52,5 +52,17 @@ required-features = ["sqlite"]
 name = "identification"
 required-features = ["sqlite"]
 
+[[test]]
+name = "provider"
+required-features = ["sqlite"]
+
+[[test]]
+name = "commands"
+required-features = ["sqlite"]
+
+[[test]]
+name = "provider_postgres"
+required-features = ["postgres"]
+
 [lints]
 workspace = true

@@ -14,6 +14,21 @@ use tenantkit::{
     central_migrations,
 };
 
+/// A path that no other call returns, inside one temporary directory that lives as long as the
+/// test process: `<prefix>-<n>.<extension>` (`<prefix>-<n>` for an empty extension). Nothing is
+/// created.
+pub fn scratch_path(prefix: &str, extension: &str) -> std::path::PathBuf {
+    let directory = DIRECTORY
+        .get_or_init(|| tempfile::tempdir().expect("a temporary directory"))
+        .path();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    if extension.is_empty() {
+        directory.join(format!("{prefix}-{n}"))
+    } else {
+        directory.join(format!("{prefix}-{n}.{extension}"))
+    }
+}
+
 /// Name of the central connection used by the tests (defined by `DB_CONNECTION`).
 pub const CENTRAL: &str = "sqlite";
 
@@ -40,13 +55,7 @@ pub fn create() -> Application {
 
 /// The builder behind [`create`], for tests that add their own providers, routes or middleware.
 pub fn builder() -> ApplicationBuilder {
-    let directory = DIRECTORY
-        .get_or_init(|| tempfile::tempdir().expect("a temporary directory"))
-        .path();
-    let file = directory.join(format!(
-        "central-{}.sqlite",
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let file = scratch_path("central", "sqlite");
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("DB_CONNECTION", CENTRAL)

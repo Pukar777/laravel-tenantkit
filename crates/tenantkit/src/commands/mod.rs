@@ -1,0 +1,50 @@
+//! The console commands `tenants:create`, `tenants:list` and `tenants:migrate`.
+//!
+//! The provider registers them. None prints a connection URL or a password: the only texts they
+//! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`].
+
+mod create;
+mod list;
+mod migrate;
+
+use laravel::console::Console;
+
+pub use create::CreateTenantCommand;
+pub use list::ListTenantsCommand;
+pub use migrate::MigrateTenantsCommand;
+
+use crate::error::TenancyError;
+
+/// Exit status of a command that ran but whose work failed.
+const FAILED: u8 = 1;
+
+/// Reports a failed command. An outcome the operator caused (a taken id or domain, an unknown or
+/// unavailable tenant) is one line on stderr and exit status 1. Any other error is returned, so
+/// the framework prints it, reports it and exits with status 1.
+pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Result<u8> {
+    match error {
+        TenancyError::AlreadyExists
+        | TenancyError::DomainTaken
+        | TenancyError::Conflict
+        | TenancyError::TenantNotFound
+        | TenancyError::InvalidDomain { .. }
+        | TenancyError::InvalidTenantId { .. } => {
+            console.error(error.to_string());
+            Ok(FAILED)
+        }
+        TenancyError::TenantUnavailable { status } => {
+            console.error(format!("the tenant is `{status}`, not ready"));
+            Ok(FAILED)
+        }
+        other => Err(other.into()),
+    }
+}
+
+/// `1 tenant`, `2 tenants`.
+pub(crate) fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}

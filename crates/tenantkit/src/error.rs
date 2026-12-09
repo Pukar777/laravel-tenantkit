@@ -151,7 +151,7 @@ impl TenancyError {
 
 /// A configuration problem found at boot. Always a 500-class, operator-facing error: the texts
 /// name the environment variable to set and never include a connection URL or credentials.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BootCheckError {
     /// The central connection is not defined.
@@ -201,6 +201,19 @@ pub enum BootCheckError {
         central: String,
     },
 
+    /// The database cache store keeps its locks on a connection other than the central one.
+    #[error(
+        "the database cache store `{store}` keeps its locks on `{found}`; set DB_CACHE_LOCK_CONNECTION={central} or leave it unset"
+    )]
+    CacheLockConnectionNotCentral {
+        /// Name of the cache store.
+        store: String,
+        /// The configured lock connection.
+        found: String,
+        /// The central connection name.
+        central: String,
+    },
+
     /// The database session driver is not pinned to the central connection.
     #[error(
         "the database session driver must set SESSION_CONNECTION={central} explicitly (found {found:?})"
@@ -228,6 +241,22 @@ pub enum BootCheckError {
         name: String,
         /// Why it is unusable. Must not contain a URL or credentials.
         reason: String,
+    },
+
+    /// The provider installs the identification middleware but no central domain is configured,
+    /// so no host could be served as the central application.
+    #[error(
+        "no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the hosts of the central application, or TENANCY_INSTALL_MIDDLEWARE=false to identify tenants yourself"
+    )]
+    CentralDomainsMissing,
+
+    /// The identification middleware is installed but a service it needs cannot be built.
+    #[error(
+        "the identification middleware needs the `{service}` service, which could not be built; check the tenancy configuration"
+    )]
+    MiddlewareServiceUnavailable {
+        /// Name of the service that could not be built.
+        service: &'static str,
     },
 }
 
@@ -385,6 +414,14 @@ mod tests {
                     central: central.clone(),
                 },
                 "DB_CACHE_CONNECTION",
+            ),
+            (
+                BootCheckError::CacheLockConnectionNotCentral {
+                    store: "s".into(),
+                    found: "t".into(),
+                    central: central.clone(),
+                },
+                "DB_CACHE_LOCK_CONNECTION",
             ),
             (
                 BootCheckError::SessionConnectionNotCentral {

@@ -8,15 +8,15 @@ use super::*;
 
 const TEMPLATE: &str = "postgres://admin:Sup3rS3cret@db.internal:5433/central?sslmode=require";
 
-fn tenant(id: &str) -> Tenant {
+pub(super) fn tenant(id: &str) -> Tenant {
     Tenant::for_tests(id)
 }
 
-fn url_source(url: &str) -> Source {
+pub(super) fn url_source(url: &str) -> Source {
     Source::Url(url.to_owned())
 }
 
-fn pg_targets(url: &str) -> TemplateTargets {
+pub(super) fn pg_targets(url: &str) -> TemplateTargets {
     TemplateTargets::from_source(
         Driver::Postgres,
         &url_source(url),
@@ -382,7 +382,7 @@ fn sqlite_targets_in(
 }
 
 #[cfg(feature = "sqlite")]
-fn file_source(central: &Path) -> Source {
+pub(super) fn file_source(central: &Path) -> Source {
     use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 
     Source::Sqlite(SqliteConnectOptions::new().filename(central))
@@ -394,7 +394,7 @@ fn sqlite_targets(central: &Path, dir: &Path) -> Result<TemplateTargets, Tenancy
 }
 
 #[cfg(feature = "sqlite")]
-fn refused(targets: &TemplateTargets, id: &str) -> TenancyError {
+pub(super) fn refused(targets: &TemplateTargets, id: &str) -> TenancyError {
     targets
         .target(&tenant(id))
         .err()
@@ -655,3 +655,6 @@ fn a_template_directory_that_becomes_a_link_to_the_tenant_directory_is_refused()
     assert!(matches!(error, TenancyError::Registry(_)), "{error:?}");
     assert!(targets.target(&tenant("beta")).is_ok());
 }
+
+/// Tests for a central connection that is separate from the template.
+mod central;
