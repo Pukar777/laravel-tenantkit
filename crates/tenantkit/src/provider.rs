@@ -26,7 +26,9 @@ use laravel::foundation::ServiceProvider;
 use crate::boot::{BootInputs, BootWarning, run_boot_checks};
 use crate::bootstrap::Bootstrapper;
 use crate::carrier::ContextCarrier;
-use crate::commands::{CreateTenantCommand, ListTenantsCommand, MigrateTenantsCommand};
+use crate::commands::{
+    CreateTenantCommand, InstallSkillCommand, ListTenantsCommand, MigrateTenantsCommand,
+};
 use crate::config::TenancyConfig;
 use crate::database::DatabaseBootstrapper;
 use crate::domain::DomainName;
@@ -57,7 +59,8 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// * registers the services [`Tenancy`], [`ConnectionRegistry`], [`TemplateTargets`],
 ///   `dyn` [`TenantRepository`], `dyn` [`Provisioner`], `dyn` [`MigrationLock`], [`Provisioning`],
 ///   [`TenantMigrator`], [`HostPolicy`] and [`Identification`];
-/// * registers the commands `tenants:create`, `tenants:list` and `tenants:migrate`;
+/// * registers the commands `tenants:create`, `tenants:list`, `tenants:migrate` and
+///   `tenants:install-skill`;
 /// * appends the [`identify_tenant`] global middleware unless `TENANCY_INSTALL_MIDDLEWARE=false`;
 /// * runs the boot checks and stops boot with a named [`BootCheckError`] on an unsafe setup.
 ///
@@ -113,7 +116,8 @@ impl ServiceProvider for TenancyServiceProvider {
         app.commands()
             .add::<CreateTenantCommand>()
             .add::<ListTenantsCommand>()
-            .add::<MigrateTenantsCommand>();
+            .add::<MigrateTenantsCommand>()
+            .add::<InstallSkillCommand>();
         if installs_middleware(app.config()) {
             // Global middleware, appended so it runs after the framework's `TrustHosts`, which
             // stays untouched (plan R4, K8). This is the only place the middleware is installed.

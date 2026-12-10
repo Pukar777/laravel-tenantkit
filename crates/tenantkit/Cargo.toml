@@ -68,6 +68,10 @@ name = "commands"
 required-features = ["sqlite"]
 
 [[test]]
+name = "install_skill"
+required-features = ["sqlite"]
+
+[[test]]
 name = "provider_postgres"
 required-features = ["postgres"]
 

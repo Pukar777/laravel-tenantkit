@@ -1,15 +1,19 @@
-//! The console commands `tenants:create`, `tenants:list` and `tenants:migrate`.
+//! The console commands `tenants:create`, `tenants:list`, `tenants:migrate` and
+//! `tenants:install-skill`.
 //!
 //! The provider registers them. None prints a connection URL or a password: the only texts they
-//! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`].
+//! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`];
+//! `tenants:install-skill` prints paths relative to the application base path only.
 
 mod create;
+mod install_skill;
 mod list;
 mod migrate;
 
 use laravel::console::Console;
 
 pub use create::CreateTenantCommand;
+pub use install_skill::InstallSkillCommand;
 pub use list::ListTenantsCommand;
 pub use migrate::MigrateTenantsCommand;
 
