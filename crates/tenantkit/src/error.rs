@@ -19,7 +19,9 @@ use crate::util::scrub;
 #[non_exhaustive]
 pub enum TenancyError {
     /// Code asked for the current tenant but none is in scope. A programming error (500).
-    #[error("no tenant is in scope")]
+    #[error(
+        "no tenant is in scope; tenant code must run in a tenant request or inside `tenantkit::tenancy::run`, and a central host cannot serve a tenant-only handler (see limits-and-operations.md, \"Identification\")"
+    )]
     NoTenant,
 
     /// A string is not a valid [`TenantId`](crate::TenantId) (422). `reason` is a fixed text; the
@@ -156,7 +158,7 @@ impl TenancyError {
 pub enum BootCheckError {
     /// The central connection is not defined.
     #[error(
-        "the central connection `{name}` is not defined; set TENANCY_CENTRAL_CONNECTION or define the default connection"
+        "the central connection `{name}` is not defined in the database configuration; define it, or set DB_CONNECTION (or TENANCY_CENTRAL_CONNECTION) to a connection that is defined"
     )]
     CentralConnectionMissing {
         /// Name of the connection that was looked up.
@@ -227,7 +229,7 @@ pub enum BootCheckError {
 
     /// Tenant migrations were registered on the application instead of on the tenancy provider.
     #[error(
-        "tenant migrations are registered on the application ({names:?}); pass them to TenancyServiceProvider::new instead of with_migrations"
+        "tenant migrations are registered on the application ({names:?}); keep them out of the central migrations (`with_migrations` and the central `migrations!` directory) and pass them only to TenancyServiceProvider::new"
     )]
     TenantMigrationsRegisteredOnApp {
         /// Names of the offending migrations.
@@ -235,7 +237,9 @@ pub enum BootCheckError {
     },
 
     /// The template connection cannot be used to provision tenants.
-    #[error("the template connection `{name}` is not usable for tenant provisioning: {reason}")]
+    #[error(
+        "the template connection `{name}` is not usable for tenant provisioning: {reason}; see configuration.md, \"Boot errors\", for the fix of each reason"
+    )]
     TemplateConnectionUnusable {
         /// Name of the template connection.
         name: String,
@@ -246,13 +250,13 @@ pub enum BootCheckError {
     /// The provider installs the identification middleware but no central domain is configured,
     /// so no host could be served as the central application.
     #[error(
-        "no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the hosts of the central application, or TENANCY_INSTALL_MIDDLEWARE=false to identify tenants yourself"
+        "no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself)"
     )]
     CentralDomainsMissing,
 
     /// The identification middleware is installed but a service it needs cannot be built.
     #[error(
-        "the identification middleware needs the `{service}` service, which could not be built; check the tenancy configuration"
+        "the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, \"Boot errors\")"
     )]
     MiddlewareServiceUnavailable {
         /// Name of the service that could not be built.
@@ -395,17 +399,59 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn boot_check_errors_name_the_environment_variable_to_set() {
+    const ALL: [&str; 10] = [
+        "CacheConnectionNotCentral",
+        "CacheLockConnectionNotCentral",
+        "CentralConnectionMissing",
+        "CentralDomainsMissing",
+        "DefaultConnectionNotCentral",
+        "MiddlewareServiceUnavailable",
+        "QueueConnectionNotCentral",
+        "SessionConnectionNotCentral",
+        "TemplateConnectionUnusable",
+        "TenantMigrationsRegisteredOnApp",
+    ];
+
+    /// Exhaustive on purpose: no wildcard arm, so a new variant fails to compile until it is
+    /// added here, to `ALL` and to `samples`.
+    fn name(error: &BootCheckError) -> &'static str {
+        match error {
+            BootCheckError::CentralConnectionMissing { .. } => "CentralConnectionMissing",
+            BootCheckError::DefaultConnectionNotCentral { .. } => "DefaultConnectionNotCentral",
+            BootCheckError::QueueConnectionNotCentral { .. } => "QueueConnectionNotCentral",
+            BootCheckError::CacheConnectionNotCentral { .. } => "CacheConnectionNotCentral",
+            BootCheckError::CacheLockConnectionNotCentral { .. } => "CacheLockConnectionNotCentral",
+            BootCheckError::SessionConnectionNotCentral { .. } => "SessionConnectionNotCentral",
+            BootCheckError::TenantMigrationsRegisteredOnApp { .. } => {
+                "TenantMigrationsRegisteredOnApp"
+            }
+            BootCheckError::TemplateConnectionUnusable { .. } => "TemplateConnectionUnusable",
+            BootCheckError::CentralDomainsMissing => "CentralDomainsMissing",
+            BootCheckError::MiddlewareServiceUnavailable { .. } => "MiddlewareServiceUnavailable",
+        }
+    }
+
+    fn samples() -> Vec<(BootCheckError, &'static [&'static str])> {
         let central = "app".to_owned();
-        let cases = [
+        vec![
+            (
+                BootCheckError::CentralConnectionMissing { name: "x".into() },
+                &["TENANCY_CENTRAL_CONNECTION", "DB_CONNECTION"],
+            ),
+            (
+                BootCheckError::DefaultConnectionNotCentral {
+                    default: "d".into(),
+                    central: central.clone(),
+                },
+                &["DB_CONNECTION=app"],
+            ),
             (
                 BootCheckError::QueueConnectionNotCentral {
                     queue: "q".into(),
                     found: None,
                     central: central.clone(),
                 },
-                "DB_QUEUE_CONNECTION",
+                &["DB_QUEUE_CONNECTION=app"],
             ),
             (
                 BootCheckError::CacheConnectionNotCentral {
@@ -413,7 +459,7 @@ mod tests {
                     found: None,
                     central: central.clone(),
                 },
-                "DB_CACHE_CONNECTION",
+                &["DB_CACHE_CONNECTION=app"],
             ),
             (
                 BootCheckError::CacheLockConnectionNotCentral {
@@ -421,25 +467,69 @@ mod tests {
                     found: "t".into(),
                     central: central.clone(),
                 },
-                "DB_CACHE_LOCK_CONNECTION",
+                &["DB_CACHE_LOCK_CONNECTION=app"],
             ),
             (
                 BootCheckError::SessionConnectionNotCentral {
                     found: None,
-                    central: central.clone(),
-                },
-                "SESSION_CONNECTION",
-            ),
-            (
-                BootCheckError::DefaultConnectionNotCentral {
-                    default: "d".into(),
                     central,
                 },
-                "DB_CONNECTION",
+                &["SESSION_CONNECTION=app"],
             ),
-        ];
-        for (error, variable) in cases {
-            assert!(error.to_string().contains(variable), "{error}");
+            (
+                BootCheckError::TenantMigrationsRegisteredOnApp {
+                    names: vec!["m".into()],
+                },
+                &["with_migrations", "TenancyServiceProvider::new"],
+            ),
+            (
+                BootCheckError::TemplateConnectionUnusable {
+                    name: "t".into(),
+                    reason: "r".into(),
+                },
+                &["configuration.md"],
+            ),
+            (
+                BootCheckError::CentralDomainsMissing,
+                &["TENANCY_CENTRAL_DOMAINS"],
+            ),
+            (
+                BootCheckError::MiddlewareServiceUnavailable { service: "svc" },
+                &["TENANCY_CENTRAL_DOMAINS", "configuration.md"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn boot_check_errors_name_the_setting_or_call_that_fixes_them() {
+        let samples = samples();
+        let mut named: Vec<&str> = samples.iter().map(|(e, _)| name(e)).collect();
+        named.sort_unstable();
+        let mut all = ALL.to_vec();
+        all.sort_unstable();
+        assert_eq!(named, all, "every variant needs exactly one sample");
+
+        for (error, tokens) in samples {
+            let text = error.to_string();
+            for token in tokens {
+                assert!(
+                    text.contains(token),
+                    "{} lacks `{token}`: {text}",
+                    name(&error)
+                );
+            }
+            for banned in ["://", "password", "secret", "\\"] {
+                assert!(
+                    !text.contains(banned),
+                    "{} has `{banned}`: {text}",
+                    name(&error)
+                );
+            }
         }
+    }
+
+    #[test]
+    fn no_tenant_text_names_the_scope_call() {
+        assert!(TenancyError::NoTenant.to_string().contains("tenancy::run"));
     }
 }
