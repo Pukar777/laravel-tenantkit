@@ -4,6 +4,40 @@ Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) a
 
 tenantkit 0.1 is an early release. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it.
 
+## Using a coding agent?
+
+tenantkit ships a version-matched agent skill, so an agent does not have to guess the API. Add to `Cargo.toml` (tenantkit has no default features, so name a driver on both crates, as in [Install](#install) below):
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+tenantkit = { version = "0.1", features = ["sqlite"] }
+```
+
+Then wire the provider and the `.env` as `docs/quickstart.md` describes, and run:
+
+```sh
+cargo run -- tenants:install-skill
+```
+
+The command copies the skill into `.agents/skills/tenantkit/`. It only runs once the provider and the `.env` are in place, because a provider that fails its boot checks makes every command exit 1. For an app that is not wired yet, copy the skill by hand from the tenantkit package source (run it in the app directory):
+
+```sh
+mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="tenantkit"))')/agents/skills/tenantkit" .agents/skills/
+```
+
+Paste this prompt to your agent:
+
+```text
+Add database-per-tenant multi-tenancy to this app with tenantkit.
+Follow the tenantkit skill in .agents/skills/tenantkit/ and the guides it points to.
+Do not guess APIs and do not weaken any boot check.
+Run the verify commands the skill lists and show me the results.
+Tell me what you could not verify.
+```
+
+An `llms.txt` is an open item, for when a docs site exists.
+
 ## What it does
 
 - Identifies the tenant from the request host (a subdomain of a central domain, or a registered custom domain).

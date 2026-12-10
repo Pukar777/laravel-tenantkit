@@ -4,6 +4,40 @@ tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.2.x) app
 
 > **Pre-alpha warning:** version 0.1.0 is a release candidate. It is not published and it has not run in production. Do not use it for data you cannot lose or expose.
 
+## Using a coding agent?
+
+tenantkit ships a version-matched agent skill, so an agent does not have to guess the API. Add to `Cargo.toml` (tenantkit has no default features, so name a driver on both crates, as in the [quickstart](crates/tenantkit/docs/quickstart.md)):
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+tenantkit = { version = "0.1", features = ["sqlite"] }
+```
+
+Then wire the provider and the `.env` as the quickstart describes, and run:
+
+```sh
+cargo run -- tenants:install-skill
+```
+
+The command copies the skill into `.agents/skills/tenantkit/`. It only runs once the provider and the `.env` are in place, because a provider that fails its boot checks makes every command exit 1. For an app that is not wired yet, copy the skill by hand from the tenantkit package source (run it in the app directory):
+
+```sh
+mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="tenantkit"))')/agents/skills/tenantkit" .agents/skills/
+```
+
+Paste this prompt to your agent:
+
+```text
+Add database-per-tenant multi-tenancy to this app with tenantkit.
+Follow the tenantkit skill in .agents/skills/tenantkit/ and the guides it points to.
+Do not guess APIs and do not weaken any boot check.
+Run the verify commands the skill lists and show me the results.
+Tell me what you could not verify.
+```
+
+An `llms.txt` is an open item, for when a docs site exists.
+
 ## What works in 0.1
 
 - Tenant identification by request host: a subdomain of a central domain, or a registered custom domain.
@@ -12,7 +46,7 @@ tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.2.x) app
 - Provisioning: create a tenant's database, run your tenant migrations in it, track its status.
 - A bounded registry of tenant connection pools.
 - Boot checks that refuse to start an unsafe configuration (for example a database queue that is not pinned to the central connection).
-- Commands: `tenants:create`, `tenants:list`, `tenants:migrate`.
+- Commands: `tenants:create`, `tenants:list`, `tenants:migrate`, `tenants:install-skill`.
 - Tests against real PostgreSQL 17 and SQLite in a separate test application (the testbed). SEC-04 (concurrent requests), SEC-05 (failure cleanup) and SEC-11 (connection reuse after a tenant switch) are verified on PostgreSQL and SQLite. They do not cover cache or queue work, which 0.1 does not isolate.
 
 ## What does not work yet

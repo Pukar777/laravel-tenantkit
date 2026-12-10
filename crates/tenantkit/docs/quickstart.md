@@ -91,7 +91,7 @@ The provider does the rest:
 
 - loads the `TENANCY_*` settings;
 - registers the central `tenants` and `domains` migrations, which `migrate` runs;
-- registers the commands `tenants:create`, `tenants:list` and `tenants:migrate`;
+- registers the commands `tenants:create`, `tenants:list`, `tenants:migrate` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
 - appends the identification middleware to the global middleware, after the framework's `TrustHosts`;
 - runs the boot checks and refuses to start an unsafe configuration.
 

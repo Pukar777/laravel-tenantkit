@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Host-based identification: subdomain and custom-domain resolvers, a resolver chain and the `identify_tenant` middleware. Unknown host is 404, a tenant that is not ready is 503, an ambiguous host is 400.
 - `TenancyServiceProvider` with the `TENANCY_*` configuration section and boot checks that stop an unsafe configuration.
 - Provisioning and tenant migrations for PostgreSQL (13 or newer) and SQLite, with a per-tenant migration lock.
-- The commands `tenants:create`, `tenants:list` and `tenants:migrate`.
+- The commands `tenants:create`, `tenants:list`, `tenants:migrate` and `tenants:install-skill`.
+- Agent kit: `AGENTS.md` and `CLAUDE.md` for contributors, and a version-matched `tenantkit` agent skill that `tenants:install-skill` copies into an app's `.agents/skills/`.
 - Central migrations for the `tenants` and `domains` tables.
 - Guides in `crates/tenantkit/docs/`: quickstart, configuration reference, limits and operations.
 - Security scenarios SEC-04 (concurrent requests), SEC-05 (failure cleanup) and SEC-11 (connection reuse after a tenant switch), verified on PostgreSQL and SQLite in the testbed. SEC-04 does not cover cache or queue work, which 0.1 does not isolate.
