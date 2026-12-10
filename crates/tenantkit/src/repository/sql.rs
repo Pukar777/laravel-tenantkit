@@ -531,7 +531,10 @@ mod tests {
         let app = Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
             .with_env("DB_CONNECTION", name)
-            .with_env("DATABASE_URL", format!("sqlite://{}?mode=rwc", file.display()))
+            .with_env(
+                "DATABASE_URL",
+                format!("sqlite://{}?mode=rwc", file.display()),
+            )
             .with_providers(|providers| {
                 providers.add(CentralMigrations);
             })
@@ -553,7 +556,9 @@ mod tests {
         app.scope(async || {
             let first = SqlTenantRepository::new(name);
             let second = SqlTenantRepository::new(name);
-            let created = first.create(&NewTenant::new(tenant_id()), &[domain()]).await;
+            let created = first
+                .create(&NewTenant::new(tenant_id()), &[domain()])
+                .await;
             assert!(created.is_ok(), "{created:?}");
 
             let write = first.write_turn(Driver::Sqlite).await;
@@ -561,7 +566,10 @@ mod tests {
             let mut pending = pin!(read(&second));
 
             let early = timeout(BRIEF, &mut pending).await;
-            assert!(early.is_err(), "the read ran during another instance's write");
+            assert!(
+                early.is_err(),
+                "the read ran during another instance's write"
+            );
 
             drop(write);
             let finished = timeout(GENEROUS, pending).await;
@@ -591,10 +599,7 @@ mod tests {
 
     #[tokio::test]
     async fn all_waits_for_a_write() {
-        read_waits_for_a_write("queue-read-all", async |repo| {
-            repo.all().await.map(drop)
-        })
-        .await;
+        read_waits_for_a_write("queue-read-all", async |repo| repo.all().await.map(drop)).await;
     }
 
     #[tokio::test]
@@ -633,7 +638,9 @@ mod tests {
     ) -> Result<(), TenancyError> {
         match outcome {
             Err(error) if error.to_string() == wanted.to_string() => Ok(()),
-            other => Err(TenancyError::Database(format!("unexpected outcome: {other:?}"))),
+            other => Err(TenancyError::Database(format!(
+                "unexpected outcome: {other:?}"
+            ))),
         }
     }
 
