@@ -1,0 +1,143 @@
+---
+name: tenantkit
+description: Adds and maintains database-per-tenant multi-tenancy with tenantkit in a Laravel for Rust application, covering tenant identification by host, tenant-scoped code, tenant provisioning and migrations, boot errors, and tests that involve tenants. Use when adding multi-tenancy, writing code that reads or writes tenant data, running tenants:* commands, fixing a tenantkit boot error, or testing with tenants.
+---
+
+# tenantkit
+
+Database-per-tenant tenancy for Laravel for Rust 0.2. tenantkit 0.1 isolates database access only; cache, queues, files and sessions are not isolated. Never guess its API or the framework's.
+
+## 1. Read the installed docs first
+
+Run `.agents/skills/tenantkit/scripts/docs-path.sh`. It prints the docs directory of the installed tenantkit. Open `<docs>/documentation.md`, then `quickstart.md` (setup), `configuration.md` (settings, boot errors) and `limits-and-operations.md` (what is not isolated, proxies, provisioning). For framework APIs use the `writing-laravel-rust-apps` skill. If the script says the package is not found, add tenantkit to `Cargo.toml` first.
+
+## 2. Setup checklist
+
+Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same content.
+
+1. `Cargo.toml`: `laravel-rust = { version = "0.2", features = ["database-sqlite"] }` and `tenantkit = { version = "0.1", features = ["sqlite"] }`. There are no default features: name the driver on both crates (`database-postgres` and `postgres` for PostgreSQL).
+2. Put tenant migrations in their own directory, `database/tenant_migrations/`, never in `database/migrations/`. Compile them with `laravel::db::migrations!(pub fn tenant_migrations = "database/tenant_migrations");` and add `println!("cargo::rerun-if-changed=database/tenant_migrations");` to `build.rs`.
+3. Register the provider. Tenant migrations go to `TenancyServiceProvider::new(tenant_migrations())` and **never** to `with_migrations`; central migrations go to `with_migrations`.
+4. The central connection is the app's existing one. `DB_CONNECTION` must name it. Queue, cache and sessions that use the `database` driver must name it too (`DB_QUEUE_CONNECTION`, `DB_CACHE_CONNECTION`, `SESSION_CONNECTION`); boot checks these. Boot does not check failed jobs, job batches, feature flags or workflows: on the `database` driver pin them yourself (`DB_QUEUE_FAILED_CONNECTION`, `queue.batches.connection`, `DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`); see "Database-backed services that you must pin yourself" in `limits-and-operations.md`.
+5. `.env` (SQLite): `DB_CONNECTION=sqlite`, `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc`, `DB_QUEUE_CONNECTION=sqlite`, `TENANCY_CENTRAL_DOMAINS=app.test`. PostgreSQL needs `DATABASE_URL` as a URL.
+6. `cargo run -- migrate`, then `cargo run -- tenants:create acme --domain acme.app.test`. The id is 3 to 40 characters (lowercase letters, digits, underscore; starts with a letter). `--domain` is required. An id with an underscore cannot be a host label.
+
+## 3. Scope rules
+
+- On a tenant host a request handler runs inside that tenant's scope, and the default connection is the tenant's database: use `db::query!` and never name a connection. On a central host the same handler runs in the central scope against the central database, so a tenant-only handler starts with `tenantkit::tenancy::current()?` even when it does not need the tenant; a central-host request then fails closed (500 `NoTenant`) instead of reading central tables.
+- Global middleware runs before identification, outside any tenant, on the central connection. Keep tenant data access out of it.
+- Get the tenant with `tenantkit::tenancy::current()?`. It is an error (500 `NoTenant`) on a central host, outside a scope and inside `central`. It never returns a default tenant.
+- A route that must serve only central hosts starts with `laravel::abort_unless(tenantkit::tenancy::is_central(), 404)?;`. There is no central-only route middleware in 0.1.
+- Outside a request (command, script, test), enter a tenant with `tenantkit::tenancy::run(Arc::new(tenant), async { .. }).await??`. The first `?` is entering the tenant, the second is your future. `run` does not check the tenant's status.
+- Central work from tenant code: `tenantkit::tenancy::central(async { .. }).await??`.
+- Spawn tenant work with `tenantkit::tenancy::spawn`. It keeps the caller's tenant. A raw `tokio::spawn` loses the tenant.
+- A queued job does not carry the tenant in 0.1. Put the tenant id in the job data and enter the scope with `tenancy::run`.
+- Never keep tenant data in a `static`, `OnceLock`, `thread_local!` or process-wide cache. Cache keys are shared by all tenants: prefix them with the tenant id or do not cache tenant data.
+- Never read the tenant from `laravel::context`. Use `tenancy::current()`.
+
+## 4. Boot errors
+
+A boot error stops the app; every command exits 1 and prints `booting ... failed: <text>`. Fix the cause. Never turn a check off.
+
+| Variant | Text | Fix |
+|---|---|---|
+| `CentralConnectionMissing` | the central connection `{name}` is not defined in the database configuration; define it, or set DB_CONNECTION (or TENANCY_CENTRAL_CONNECTION) to a connection that is defined | Fix the connection name or define the connection. |
+| `DefaultConnectionNotCentral` | the default database connection is `{default}` but the central connection is `{central}`; set DB_CONNECTION={central} | Make `DB_CONNECTION` the central connection. |
+| `QueueConnectionNotCentral` | the database queue connection `{queue}` must set DB_QUEUE_CONNECTION={central} explicitly (found {found:?}) | Set `DB_QUEUE_CONNECTION` to the central connection. |
+| `CacheConnectionNotCentral` | the database cache store `{store}` must set DB_CACHE_CONNECTION={central} explicitly (found {found:?}) | Set `DB_CACHE_CONNECTION` to the central connection. |
+| `CacheLockConnectionNotCentral` | the database cache store `{store}` keeps its locks on `{found}`; set DB_CACHE_LOCK_CONNECTION={central} or leave it unset | Set it to the central connection or remove it. |
+| `SessionConnectionNotCentral` | the database session driver must set SESSION_CONNECTION={central} explicitly (found {found:?}) | Set `SESSION_CONNECTION` to the central connection. |
+| `TenantMigrationsRegisteredOnApp` | tenant migrations are registered on the application ({names:?}); keep them out of the central migrations (`with_migrations` and the central `migrations!` directory) and pass them only to TenancyServiceProvider::new | Move those files out of the central directory. Do not pass the tenant set to `with_migrations`. |
+| `TemplateConnectionUnusable` | the template connection `{name}` is not usable for tenant provisioning: {reason}; see configuration.md, "Boot errors", for the fix of each reason | Look the reason up in `configuration.md`, "Boot errors". |
+| `CentralDomainsMissing` | no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself) | Set `TENANCY_CENTRAL_DOMAINS`. Do not set `TENANCY_INSTALL_MIDDLEWARE=false`. |
+| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. |
+
+## 5. HTTP outcomes
+
+The tenant comes from the request host only. Never select a tenant by header, path or token.
+
+| Status | Meaning | Next step |
+|---|---|---|
+| 404 | Unknown host, unknown subdomain or deleted tenant. All look the same. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`. Do not touch the middleware. |
+| 503 | The tenant exists but is not `ready`. | `tenants:list`, then "Provisioning" in `limits-and-operations.md`. |
+| 400 | The host is stated two ways, or the resolvers disagree. In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
+| 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), or the tenant registry is down (never served as central). | Check `is_central()` for the route. Do not catch the error. |
+
+## 6. Testing
+
+Never call `refresh_database()` in a test that touches tenants, and do not use the skeleton's `testing::create()` for them: it calls `refresh_database()`, which pins connections in transactions and breaks tenant switching. Build a fresh application per test, with its own central database and tenant directory, and request with the tenant's host. Add `tempfile` and `serde_json` as dev-dependencies.
+
+Tests that touch no tenant keep `testing::create()` and its `refresh_database()`, but they boot the provider too: add `TENANCY_CENTRAL_DOMAINS=app.test,localhost` to `.env.testing` (`localhost` is the host the generated tests request), or they fail with `CentralDomainsMissing` or 404.
+
+```rust
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use laravel::Application;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+// scratch paths for tests only; never tenant data
+static SCRATCH: OnceLock<tempfile::TempDir> = OnceLock::new();
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = SCRATCH.get_or_init(|| tempfile::tempdir().unwrap()).path();
+    dir.join(format!("{}-{name}", NEXT.fetch_add(1, Ordering::SeqCst)))
+}
+
+fn create() -> Application {
+    let central = scratch("central.sqlite");
+    app::configure() // the application's own builder
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DB_CONNECTION", "sqlite")
+        .with_env("DATABASE_URL", format!("sqlite://{}?mode=rwc", central.display()))
+        .with_env("QUEUE_CONNECTION", "sync")
+        .with_env("CACHE_STORE", "memory")
+        .with_env("SESSION_DRIVER", "memory")
+        .with_env("TENANCY_CENTRAL_DOMAINS", "app.test")
+        .with_env("TENANCY_SQLITE_DIRECTORY", scratch("tenants").display().to_string())
+        .create()
+}
+
+#[laravel::test(app = create)]
+async fn a_tenant_never_reads_another_tenants_rows(app: Application) {
+    app.command("migrate --force --no-interaction").await.assert_successful();
+    app.command("tenants:create acme --domain acme.app.test").await.assert_successful();
+    app.command("tenants:create globex --domain globex.app.test").await.assert_successful();
+
+    app.post("http://acme.app.test/api/tasks").json(json!({ "title": "acme-only" })).await.assert_created();
+
+    app.get("http://acme.app.test/api/tasks").await.assert_ok().assert_see("acme-only");
+    // assert_ok first: an error page never contains the row, so without it this line proves nothing.
+    app.get("http://globex.app.test/api/tasks").await.assert_ok().assert_dont_see("acme-only");
+    app.get("http://nobody.app.test/api/tasks").await.assert_status(404);
+    // A central host is never served as a tenant or from central tables.
+    app.get("http://app.test/api/tasks").await.assert_status(500);
+}
+```
+
+Write this isolation test for every tenant-scoped route before you say the work is done; the handler must call `tenantkit::tenancy::current()?` so the central-host line holds. Outside HTTP, enter a tenant with `tenancy::run`: take the tenant from `Inject<dyn TenantRepository>` in a command, or from `app.resolve::<dyn TenantRepository>().await` in a test.
+
+## 7. Never do
+
+- `trust_hosts(["*"])`. List each custom domain by name.
+- Set `TENANCY_ALLOW_DESTRUCTIVE=true`, except as a one-off operator task. Never in a committed env file, a test setup or a script.
+- Remove or reorder the identification middleware, or set `TENANCY_INSTALL_MIDDLEWARE=false`, to make a 404 go away.
+- Register tenant migrations on the app (`with_migrations`).
+- Point `TENANCY_SQLITE_DIRECTORY` at a directory that contains the central or template SQLite file.
+- Catch `NoTenant`, or use `try_current()`, to fall back to central data or a default tenant.
+- Edit the `tenants` or `domains` table by hand. The only exception is the recovery statement in "Provisioning" in `limits-and-operations.md`.
+- Call `Provisioning::create` inside a central transaction.
+- Set `SESSION_DOMAIN` to share a cookie between tenant hosts.
+- Commit `.env` files that hold secrets.
+
+## 8. Verify
+
+Run these from the app root before you say the work is done, and show the output:
+
+1. `cargo fmt --check`
+2. `cargo clippy --all-targets -- -D warnings`
+3. `cargo test`: the isolation test above must pass.
+4. `cargo run -- tenants:list`: exit 0 means boot passed. After adding a tenant migration, run `cargo run -- tenants:migrate` first.

@@ -1,0 +1,8 @@
+- ## Getting Started
+    - [Quickstart](quickstart.md)
+- ## Reference
+    - [Configuration](configuration.md)
+- ## Operations
+    - [Limits and Operations](limits-and-operations.md)
+- ## Agents
+    - [The tenantkit Agent Skill](../agents/skills/tenantkit/SKILL.md)
