@@ -528,6 +528,27 @@ mod tests {
         }
     }
 
+    /// The agent skill and the configuration guide are the places an agent or operator looks a
+    /// boot error up; both must list every variant, so a new one cannot ship undocumented.
+    #[test]
+    fn skill_and_guide_name_every_boot_check_variant() {
+        let documents = [
+            (
+                "SKILL.md",
+                include_str!("../agents/skills/tenantkit/SKILL.md"),
+            ),
+            ("configuration.md", include_str!("../docs/configuration.md")),
+        ];
+        for (file, text) in documents {
+            for variant in ALL {
+                assert!(
+                    text.contains(&format!("`{variant}`")),
+                    "{file} does not name `{variant}`"
+                );
+            }
+        }
+    }
+
     #[test]
     fn no_tenant_text_names_the_scope_call() {
         assert!(TenancyError::NoTenant.to_string().contains("tenancy::run"));
