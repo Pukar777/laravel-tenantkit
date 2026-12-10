@@ -4,7 +4,7 @@
 //! The tenant set is compiled with `laravel::db::migrations!` and is never registered on the
 //! application (`with_migrations`), so `laravel migrate` never applies it to the central
 //! database. [`TenantMigrator`] hands it to the framework's `Migrator` directly, on the
-//! tenant's own connection (spike S2). The framework takes no lock around a migration run, so
+//! tenant's own connection. The framework takes no lock around a migration run, so
 //! concurrent runs on one database collide; a [`MigrationLock`] serialises them.
 
 use std::fs::{File, TryLockError};
@@ -51,10 +51,10 @@ const PG_TRY_LOCK_SQL: &str = "SELECT pg_try_advisory_xact_lock($1)";
 /// The transaction polls `pg_try_advisory_xact_lock(key)` every 50 ms until it has the lock or
 /// the timeout passes, then runs the migration inside it. The commit releases the lock on every
 /// path, including an error or a dropped future (the transaction rolls back). A session-level
-/// lock is not used because a pooled connection cannot be trusted to still hold it (plan R3).
+/// lock is not used because a pooled connection cannot be trusted to still hold it.
 ///
 /// The admin connection is held for the whole migration run, and a central
-/// `idle_in_transaction_session_timeout` shorter than the run aborts it (plan K6). Queries the
+/// `idle_in_transaction_session_timeout` shorter than the run aborts it. Queries the
 /// migration makes on the admin connection's own name would join this transaction; the tenant
 /// migration runs on the tenant's connection and does not.
 #[cfg(feature = "postgres")]

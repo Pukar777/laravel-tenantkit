@@ -1,7 +1,7 @@
 //! The [`Bootstrapper`] trait: how a subsystem is scoped to the current tenant.
 //!
 //! A bootstrapper **wraps** the tenant's future instead of mutating global state and reverting
-//! it later (ADR-0003). Because the scope is the future, it is undone on every exit path: normal
+//! it later. Because the scope is the future, it is undone on every exit path: normal
 //! return, early `?`, panic and cancellation.
 //!
 //! # Rules for implementors
@@ -14,8 +14,8 @@
 //! 2. **Sibling tasks share the framework context.** `laravel::task::spawn` runs the child inside
 //!    the caller's own context, so concurrent tasks overwrite each other's context values. A
 //!    context value written by a bootstrapper is therefore only a *mirror*: never authoritative
-//!    and never read for authorisation, including by the job middleware. Jobs carry their
-//!    `TenantRef` in their own job data (see the ADR-0002 amendment). The source of truth is the
+//!    and never read for authorisation, including by a job middleware. A job would carry its
+//!    `TenantRef` in its own job data (0.1 has no job support). The source of truth is the
 //!    task-local of [`tenancy`](crate::tenancy) ([`current`](crate::tenancy::current)).
 //!
 //! # Contract of [`Bootstrapper::wrap`]

@@ -4,6 +4,12 @@ use laravel::time::ExactDuration;
 
 /// Tenancy settings, read from `TENANCY_*` environment variables.
 ///
+/// The provider discovers this section by itself; read it with `Section<TenancyConfig>` or
+/// `config.get::<TenancyConfig>()`. A variable with a value that does not parse (for example
+/// `TENANCY_INSTANCES=two`) is recorded by the framework's `Env`, which stops the application at
+/// startup instead of keeping the default. The variables are listed with their defaults in
+/// `docs/configuration.md`.
+///
 /// The `Section` derive generates `Default` and `from_env`, so no `Default` is derived here.
 #[derive(Debug, Clone, laravel::config::Section)]
 pub struct TenancyConfig {
@@ -31,8 +37,12 @@ pub struct TenancyConfig {
     #[env("TENANCY_POOL_IDLE_TIMEOUT", seconds, default = 60)]
     pub pool_idle_timeout: ExactDuration,
 
-    /// Hard cap on simultaneously open tenant pools. Env `TENANCY_MAX_ACTIVE_POOLS`. Unset means
-    /// the cap is computed from the connection budget (see [`TenancyConfig::budget`]).
+    /// Cap on simultaneously open tenant pools. Env `TENANCY_MAX_ACTIVE_POOLS`. Unset means the
+    /// cap is computed from the connection budget (see [`TenancyConfig::budget`]). A value of 0
+    /// is treated as 1.
+    ///
+    /// The cap is soft: a pool with a request in flight is never closed to make room, so under
+    /// load more pools than this can be open until the requests finish.
     #[env("TENANCY_MAX_ACTIVE_POOLS")]
     pub max_active_pools: Option<usize>,
 

@@ -22,8 +22,15 @@ use crate::error::TenancyError;
 /// | `ready` | `suspended`, `deleted` |
 /// | `suspended` | `ready`, `deleted` |
 /// | `deleted` | none (terminal) |
+///
+/// Only `ready` tenants are served over HTTP: `deleted` is a 404 and every other status is a 503
+/// (see [`Identification::identify`](crate::Identification::identify)).
+///
+/// New statuses can be added in a minor release, so match with a wildcard arm. The wildcard is
+/// the safe default for a status you do not know: treat it as not serving.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TenantStatus {
     /// Registered, storage not created yet.
     Pending,

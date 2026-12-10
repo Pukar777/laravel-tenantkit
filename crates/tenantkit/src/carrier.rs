@@ -10,9 +10,8 @@
 //! * The carrier is therefore only a **mirror**. The source of truth for the current tenant is
 //!   the task-local behind [`tenancy::current`](crate::tenancy::current).
 //! * **The carried value must never be used for authorisation or to pick a tenant**, not by
-//!   application code and not by the future job middleware. Queued jobs carry their own
-//!   `TenantRef` in the job data (planned for M2, which also replaces this carrier with a
-//!   derived design). See the "Amendment (M1-02 review)" of `docs/adr/0002`.
+//!   application code and not by a job middleware. Queued jobs do not carry the tenant in
+//!   0.1; when they do, they will carry their own `TenantRef` in the job data.
 //! * Restoration is correct **only for LIFO exits**. Each guard restores the value it saw when
 //!   it was entered. Sibling tasks that share a context, and the branches of a `join!`, exit in
 //!   any order and can leave a stale or wrong value behind, even after every run has finished.
@@ -44,7 +43,7 @@ fn in_context() -> bool {
 /// **The mirrored value is never authoritative and must never be used for authorisation.**
 /// Restoration is correct only when scopes exit in LIFO order; sibling tasks that share a context
 /// and `join!` branches can leave a stale or wrong value. Use [`tenancy::current`] to learn the
-/// tenant. See the [module docs](self) and the "Amendment (M1-02 review)" of `docs/adr/0002`.
+/// tenant. See the [module docs](self).
 ///
 /// [`tenancy::current`]: crate::tenancy::current
 #[derive(Clone, Copy, Debug, Default)]

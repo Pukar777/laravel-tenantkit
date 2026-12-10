@@ -1,0 +1,176 @@
+# Limits and operations
+
+What tenantkit 0.1 does not do, what it refuses on purpose, and what you must do to run it safely. Read this before you put a real tenant on it.
+
+tenantkit 0.1 is an early release. It has been tested against PostgreSQL 17 and SQLite through a separate test application (the testbed), not by production use.
+
+Each statement below is backed by code in the crate, by a passing test, by the `laravel-rust` documentation, or by a command run for this guide. A statement that is only a reading of the code, with no test, says so.
+
+## What 0.1 isolates, and what it does not
+
+tenantkit isolates **database access**. A tenant is a database (PostgreSQL) or a file (SQLite). Code that runs in a tenant's scope reads and writes that tenant's database only.
+
+It does **not** isolate anything else yet:
+
+| Not isolated | What this means for you |
+|---|---|
+| Cache | A cache key is shared by all tenants. Prefix keys with the tenant id yourself, or do not cache tenant data. |
+| Queues and jobs | A job does not carry its tenant. A job handler runs in no tenant scope unless it enters one with `tenancy::run`. Put the tenant id in the job data and enter the scope yourself. |
+| File storage | Tenants share one storage disk and one directory tree. |
+| Mail, notifications, broadcasting | tenantkit adds no tenant context to them. |
+| Sessions | The default `SESSION_DRIVER` is `cookie`. The boot check pins the central connection only for the `database` driver. tenantkit does not tie a session to a tenant. A session cookie whose `Domain` covers several subdomains (`SESSION_DOMAIN=.app.test`) is sent to every tenant under it and is shared across tenants. Leave `SESSION_DOMAIN` unset so the cookie is host-only (the framework default), and do not share a cookie between tenant hosts. |
+| Shared-database and schema-per-tenant | Not available. The only strategy is a database per tenant. |
+| MySQL and MariaDB | Not provisioned. A MySQL or MariaDB template is refused at boot (`TemplateConnectionUnusable`). |
+
+## Databases
+
+- PostgreSQL 13 or newer. `DROP DATABASE ... WITH (FORCE)` needs 13. The testbed runs PostgreSQL 17; older versions are untested.
+- SQLite, one file per tenant.
+- The PostgreSQL template connection must be configured with a **URL** (`DATABASE_URL`). A connection built from typed options is refused at boot (`TemplateConnectionUnusable`), because tenantkit derives each tenant's URL from the template's.
+- The role in that URL needs `CREATEDB` (to create tenant databases) and ownership of those databases (to drop them). Tenant databases are reached with the same role and password as the template. There is no per-tenant role in 0.1.
+- The central database gets two tables named `tenants` and `domains`, created by migrations named `..._tenantkit_create_tenants_table` and `..._tenantkit_create_domains_table`. The table names carry no prefix. If your application already has a table with either name, the tenantkit migration fails (`table `tenants` already exists`, checked on SQLite). The existing table is not reused and tenantkit does not rename its own. Check before you install.
+- With a separate `TENANCY_TEMPLATE_CONNECTION`, a tenant can never be served the central or the template database. On SQLite the tenant directory must not contain the central or template file (boot refuses it). On PostgreSQL a tenant id whose database name `tenant_<id>` equals the central or template database name is unusable: that one tenant is refused when it is created or entered, not at boot.
+- Boot creates the SQLite tenant directory if it does not exist. A relative `TENANCY_SQLITE_DIRECTORY` is under the application's `storage/` directory.
+
+## Identification
+
+- A tenant is identified by the **host of the request**, and nothing else. No header, path or token selects a tenant.
+- Two strategies: one label under a central domain (`acme.app.test` is the tenant `acme`), and a registered custom domain. See the table in the quickstart.
+- An unknown host, an unparsable host, a host under a central domain with no matching tenant, and a `deleted` tenant are all **404** and look the same.
+- A tenant that is `pending`, `provisioning`, `failed` or `suspended` is **503**. Only `ready` is served.
+- A request that names its host ambiguously is **400** (`AmbiguousTenant`), before any lookup. See "Behind a proxy".
+- A central host runs your central application: `tenancy::is_central()` is true, `tenancy::current()` is an error.
+- A handler that needs a tenant and is reached on a central host gets `NoTenant`, which is a **500**. This is deliberate. It is a bug in the application (a tenant-only route served on a central host), not a user error, and a 404 would hide it. tenantkit never falls back to a default tenant or to the central database.
+- Route-level central-only and tenant-only middleware does not exist in 0.1, so a route cannot be marked central-only or tenant-only. A central route reached on a tenant host runs in that tenant's scope. If a route must serve only central hosts, check `is_central()` in the handler and abort, as the TaskBoard signup handler does.
+- A tenant id that contains an underscore cannot be a host label, so it is reachable only through its own domains. `tenants:create` warns about it, but only when the middleware is installed and `TENANCY_CENTRAL_DOMAINS` is set.
+
+### Middleware order and what runs outside a tenant
+
+- The identification middleware is **appended** to the global middleware, after the framework's own. Global middleware that runs before it runs **outside any tenant**: its database queries go to the central connection. Keep such middleware free of tenant data access.
+- `TENANCY_INSTALL_MIDDLEWARE=false` removes the middleware. Then nothing identifies tenants and every request runs in no scope: you own identification and must call `tenancy::run` yourself. `CentralDomainsMissing` is then only a warning.
+- The framework health route (`/up`, or the path you configure with `.health(..)`) runs before all middleware for `GET` and `HEAD` requests, so it is served for any host, including one that is not a tenant and one that is a tenant that is not `ready`. Checked with a scratch application: `/up` answered 200 for a central host, a ready tenant's host, a suspended tenant's host and an unknown host.
+
+### Trusted hosts
+
+In production, the framework's `TrustHosts` middleware answers `400 Bad Request` for any host that is not `APP_URL`'s host or a subdomain of it. It runs before tenantkit. So:
+
+- Subdomain tenants under `APP_URL`'s domain work with no change.
+- **Custom domains are rejected** before tenantkit sees them, until you list them: `middleware.trust_hosts([...])` in `with_middleware`. The list replaces the default, so include the `APP_URL` host and `*.<your domain>` as well.
+- Do **not** use `trust_hosts(["*"])` to make custom domains work. A wildcard there would leave host-header injection open if tenantkit's middleware is ever removed or its central domains are misconfigured, and tenantkit 0.1 has no per-domain verification gate. List each custom domain by name and add it when you onboard a tenant.
+- In the `local` and `testing` environments the framework does not check hosts.
+
+The `with_middleware` closure goes in your `configure()`, next to the provider. This form was compiled against `laravel-rust` 0.2.0 in the scratch application (the host names are examples):
+
+```rust,ignore
+Application::configure()
+    .with_providers(|providers| {
+        providers.add(TenancyServiceProvider::new(tenant_migrations()));
+    })
+    .with_middleware(|middleware, _config| {
+        // Replaces the default list: include the APP_URL host and its subdomains too.
+        middleware.trust_hosts(["app.example.com", "*.app.example.com", "shop.customer.test"]);
+        // The peers allowed to set X-Forwarded-* (your load balancer or proxy).
+        middleware.trust_proxies(["10.0.0.0/8"]);
+    })
+```
+
+### Behind a proxy
+
+The proxy must send tenantkit a host that names the tenant, and nothing that disagrees with it.
+
+- Forward the tenant's host as `Host`, or as a single `X-Forwarded-Host` from a proxy you list in `trust_proxies`. Never forward your central `Host` upstream for a tenant request: the request would be served as central.
+- The framework strips `X-Forwarded-*` headers unless the peer is in `trust_proxies([...])`. From a peer you do not trust, they are ignored.
+- A repeated `Host` header, a `Host` that disagrees with the URL authority of an absolute-form request line, or a `Host` that disagrees with the HTTP/2 `:authority` is refused with **400**.
+- More than one `X-Forwarded-Host` value is refused with **400**: a comma-separated list, or repeated lines, even the same value twice. The edge proxy must **overwrite** `X-Forwarded-Host`, never append to it. Two proxies that both append make every request a 400.
+- A single `X-Forwarded-Host` value is used in place of `Host`. When it is empty or not a valid host, the framework falls back to `Host`.
+- `localhost` is accepted only if the client named it. A request with no usable host is not treated as `localhost`; it is a 404.
+
+### Production settings
+
+- Set `APP_DEBUG=false` in production. With debug on, the framework's 503 page for a suspended tenant shows the request host (checked: the host appears in the page body).
+- `TENANCY_CENTRAL_DOMAINS` must list every host that serves your own application.
+
+## Provisioning
+
+`tenants:create` and `Provisioning::create` drive a tenant through `pending`, `provisioning`, then `ready` or `failed`: the central row, the storage (`CREATE DATABASE` or the SQLite file), the tenant migrations.
+
+- **A failed step marks the tenant `failed`** and the error is returned. The reason is **logged, not stored** (`tenant provisioning failed` at `error` level, with the tenant id). Read it from the log, or from the command's output. Run `tenants:create <id> --domain <host>` again to resume: every step is idempotent. Only a new, `pending` or `failed` id is accepted; a `ready`, `suspended` or `deleted` tenant is refused with "tenant already exists".
+- **A crash can leave a tenant in `provisioning`.** The process died, or the future was dropped, between the move to `provisioning` and the end. That tenant answers "conflicting concurrent change" to every `create` until an operator resets it, because tenantkit cannot tell a dead run from a live one. There is no retry command in 0.1. Be sure no create is running for that id, then run on the central database:
+
+  ```sql
+  UPDATE tenants SET status = 'failed' WHERE id = 'acme' AND status = 'provisioning';
+  ```
+
+  and run `tenants:create acme --domain <host>` again. Checked on SQLite with a scratch application: the tenant went from `provisioning` to `ready`. The same statement is valid on PostgreSQL; it was not run there for this guide.
+- **A cancelled `Provisioning::create` leaves the tenant in `provisioning`.** The framework cancels a handler when the client disconnects, and `create` only marks `failed` on an error it returns, not on a dropped future (a reading of the code, with no test). Do not rely on request code to finish a `create`. Run it in a detached task (`tenantkit::tenancy::spawn`), or use the `tenants:create` command. The TaskBoard signup handler in the testbed calls it directly, for brevity.
+- **Never call `Provisioning::create` inside a central transaction.** `CREATE DATABASE` and the tenant migrations run outside it. If your transaction rolls back, the tenant's database stays (an orphan) and a later `create` of the same id reuses it.
+- **Destroying a tenant.** `Provisioning::destroy` needs `TENANCY_ALLOW_DESTRUCTIVE=true` **and** a `DropConfirmation::for_tenant(&id)` for that same id. Neither authenticates a person; they only guard against a slip. There is no command for it in 0.1.
+  - The tenant's row moves to `deleted` **before** the storage is dropped, so identification answers 404 (not a 500 on storage that is gone).
+  - A `deleted` id is never provisioned again: `create` refuses it. To reuse an id, an operator must delete its `domains` rows and then its `tenants` row by hand first.
+  - A tenant being provisioned right now cannot be destroyed (`Conflict`).
+- A `Provisioning::create` request for domains that already belong to another tenant fails with `DomainTaken` before anything is created.
+- **Concurrent creates on a SQLite central database.** Cause of an earlier failure: SQLite has one write lock, and a writer that has just committed can take it again ahead of writers sleeping in the busy handler's backoff. With 8 concurrent creates, an unlucky create waited past sqlx's default busy timeout (5 s) and failed with `database is locked by another connection's write, and the busy timeout passed`. It was found by running the testbed's SEC-04 test ten times on SQLite (3 of 10 runs failed in its setup, which creates tenants 8 at a time). `SqlTenantRepository` now queues its own central access inside the process when the central database is SQLite: writes take an exclusive turn, first-come first-served, and every central read (lookups by id and by domain, which request identification uses, listings and domain reads) takes a shared turn, because in the default rollback-journal mode a run of commits can starve reads as well. The queue is one per central connection name for the whole process, shared by every repository over that name. A test creates 50 tenants concurrently (`fifty_concurrent_creates_on_a_sqlite_central_database_all_succeed`; it failed 11 of 20 runs before the change). What is outside the queue still depends on SQLite's own busy handling: your application's other queries on the same file (sessions, cache, jobs), any other process, and a second connection name pointing at the same file. For that case:
+  - Use WAL and a generous `busy_timeout` (milliseconds) in the central URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&journal_mode=wal&busy_timeout=30000`. WAL lets readers and the writer run side by side and shortens commits. `laravel-rust-database` 0.2.0 accepts `journal_mode`, `synchronous` and `busy_timeout` in a SQLite URL. Without it the default is sqlx's 5 seconds.
+  - With several application processes sharing one central SQLite file, create tenants from one process, or use PostgreSQL.
+  - Do not treat `synchronous=normal` as a fix: on its own it did not remove the failure.
+  - On SQLite, do not call the repository (or anything that identifies a tenant, such as a request through `identify_tenant`) inside a central transaction of your own. Your transaction can hold SQLite's write lock while it waits for the queue's turn, and the writer holding that turn can be waiting on your lock. It resolves only when `busy_timeout` expires.
+  - A write that is cancelled mid-transaction frees its turn before the rollback finishes, so the next writer may briefly meet SQLite's own busy handling, bounded by `busy_timeout`.
+
+## Migrations
+
+- Central migrations (yours and the two from tenantkit) run with the framework's `migrate`. Tenant migrations run only through tenantkit: `tenants:create` runs them on the new tenant, `tenants:migrate` on existing ones.
+- `tenants:migrate` runs **one tenant at a time** and **stops at the first failure**, exiting with status 1. Without `--tenant`, tenants that are not `ready` are skipped. With `--tenant <id>` for a tenant that is not `ready`, the command refuses and exits 1. Run it again after you fix the failure: finished tenants have nothing pending.
+- Migrations on one tenant are serialised by a lock. On PostgreSQL it is an advisory transaction lock taken on a separate connection to the template database. That connection is held for the whole migration run of one tenant, so size `TENANCY_RESERVED_CONNECTIONS` for it. A PostgreSQL `idle_in_transaction_session_timeout` shorter than your longest tenant migration aborts the run, because the lock transaction sits idle while the migration works on the tenant's own connection. On SQLite the lock is a `.lock` file in the tenant directory.
+- The lock times out after 30 seconds and the run fails with a conflict. The lock is released on success, error, panic and cancellation.
+- tenantkit never rolls back migrations that already ran on other tenants. Fix the failing migration and run `tenants:migrate` again.
+- New tenants get all tenant migrations. Do not edit a tenant migration after it has run on any tenant: add a new one.
+
+## Connections
+
+- Each tenant has its own pool, opened on its first query. The number of open tenant pools is capped **softly** (default 38). A pool with a request in flight is never closed to make room, so under load more pools can be open than the cap, and they drain back down at the next pool miss. The real bound is requests in flight times `TENANCY_POOL_MAX_CONNECTIONS`. The formula and examples are in [configuration.md](configuration.md).
+- A tenant that is not used for `TENANCY_POOL_IDLE_TIMEOUT` seconds loses its idle connections.
+- If the number of active tenants is larger than the cap, requests still succeed. Pools are closed and reopened as traffic moves between tenants, and each reopen costs a reconnect. Set `TENANCY_EXPECTED_ACTIVE_TENANTS` to get a boot warning (`CapacityBelowExpected`) when the cap is below your expected number.
+- tenantkit does not read the database server's `max_connections`. You tell it with `TENANCY_SERVER_MAX_CONNECTIONS`. If you set it too high, the server runs out of connections under load.
+- A connection's tenant is checked against a fingerprint of its target, so a pool is never reused for a different database. A tenant that resolves to the central database is refused.
+
+## Database-backed services that you must pin yourself
+
+tenantkit checks the default queue, the default cache store and sessions (see [configuration.md](configuration.md)). It does **not** check any of these. If you use one with the `database` driver, set it to the central connection by name, or its rows land in a tenant's database:
+
+- failed jobs (`DB_QUEUE_FAILED_CONNECTION`);
+- job batches (`queue.batches.connection`, in code);
+- a `database` cache store that is not the default store (`DB_CACHE_CONNECTION`);
+- feature flags and workflows (`DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`).
+
+The same goes for any framework component or package you add that stores data through the default connection.
+
+## Upstream coupling
+
+tenantkit depends on `laravel-rust` and `laravel-rust-database` at `>=0.2, <0.3`. It relies on a few upstream details that the framework does not promise as public API:
+
+- `Migrator` (from `laravel-rust-database`'s `db::migrations`), to run the tenant set on a tenant's connection, and the `identifier` module, to quote database names.
+- `Migrations::by_name`, which is `#[doc(hidden)]`, to refuse a tenant set that was also registered on the application.
+
+If a later 0.2.x release changes one of them, tenantkit may stop compiling or its boot check may stop working. Pin your `laravel-rust` version and upgrade it together with tenantkit. A tenantkit release will state which `laravel-rust` versions it was tested with.
+
+The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
+
+## Before you go to production: checklist
+
+1. `TENANCY_CENTRAL_DOMAINS` lists your central hosts. `APP_DEBUG=false`.
+2. `DB_CONNECTION` is the central connection; the queue, cache and session variables are pinned (see configuration).
+3. Failed jobs, batches and any other database-backed service are pinned to the central connection.
+4. Custom domains are in `trust_hosts([...])`. No `"*"`.
+5. Your proxy overwrites `X-Forwarded-Host` and the proxy's address is in `trust_proxies`.
+6. `TENANCY_SERVER_MAX_CONNECTIONS`, `TENANCY_RESERVED_CONNECTIONS` and `TENANCY_INSTANCES` match your servers. Boot logs no `CapacityBelowExpected` warning.
+7. Your tables do not collide with `tenants` and `domains`.
+8. Tenant data in cache keys, queued jobs and file paths is separated by your own code.
+9. `TENANCY_ALLOW_DESTRUCTIVE` stays `false` except while you run a destroy.
+10. You have tested a tenant create, a tenant migration and a recovery from `provisioning` on a copy of your setup.
+
+## Known gaps in this guide
+
+- Behaviour on MySQL and MariaDB is not documented because it is not supported.
+- The recovery statement was run on SQLite only.
+- The cancellation behaviour of `Provisioning::create` is read from the code and has no test.
+- Behaviour with a connection pooler in front of PostgreSQL (for example transaction pooling) was not tested.

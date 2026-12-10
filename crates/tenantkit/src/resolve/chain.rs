@@ -8,7 +8,10 @@ use super::{Resolution, Resolver};
 use crate::error::TenancyError;
 
 /// What a [`ResolverChain`] does when more than one resolver matches.
+///
+/// More modes may be added in a minor release, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChainMode {
     /// Run every resolver. Two different tenants are [`TenancyError::AmbiguousTenant`] (400);
     /// the same tenant twice is fine.
@@ -19,6 +22,15 @@ pub enum ChainMode {
 }
 
 /// Trusted resolvers, run in order.
+///
+/// # Fails closed
+///
+/// [`try_new`](Self::try_new) refuses an empty chain and any resolver that is not
+/// [`trusted`](Resolver::trusted), so a header or token a client controls can never pick a
+/// tenant. Two resolvers that name different tenants make the request ambiguous
+/// ([`TenancyError::AmbiguousTenant`], 400) in the default [`ChainMode::Strict`] mode. The chain
+/// never decides that a request is central, and "no match" is `Ok(None)`, which
+/// [`Identification`](crate::Identification) turns into a 404.
 ///
 /// A resolver error propagates at once in both modes: a failed lookup is never turned into
 /// "no match".
@@ -46,7 +58,7 @@ impl ResolverChain {
     ///
     /// [`TenancyError::Config`] for an empty list (nothing could ever match, so every non-central
     /// host would be a 404) and [`TenancyError::Unsupported`] for a resolver that is not
-    /// [`trusted`](Resolver::trusted): M1 has no authorizer gate for untrusted sources.
+    /// [`trusted`](Resolver::trusted): 0.1 has no authorizer gate for untrusted sources.
     pub fn try_new(resolvers: Vec<Arc<dyn Resolver>>) -> Result<Self, TenancyError> {
         if resolvers.is_empty() {
             return Err(TenancyError::Config(

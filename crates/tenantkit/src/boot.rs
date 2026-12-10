@@ -28,12 +28,21 @@ pub struct BootInputs<'a> {
     pub template_is_url: bool,
 }
 
-/// A configuration that boots but deserves attention.
+/// A configuration that boots but deserves attention. The provider logs each warning at `warn`
+/// level and carries on; it never stops boot.
+///
+/// New warnings can be added in a minor release, so match with a wildcard arm.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BootWarning {
-    /// No central domain is configured.
+    /// No central domain is configured. With the identification middleware installed this is an
+    /// error ([`BootCheckError::CentralDomainsMissing`]) instead, so the warning appears only
+    /// with `TENANCY_INSTALL_MIDDLEWARE=false`.
     NoCentralDomains,
-    /// The pool capacity is below the expected number of simultaneously active tenants.
+    /// The pool capacity is below the expected number of simultaneously active tenants
+    /// (`TENANCY_EXPECTED_ACTIVE_TENANTS`). Tenants beyond the capacity are served, but their
+    /// pools are closed and reopened as requests alternate, which costs a reconnect on the
+    /// next cold query.
     CapacityBelowExpected {
         /// The computed or configured capacity.
         capacity: usize,

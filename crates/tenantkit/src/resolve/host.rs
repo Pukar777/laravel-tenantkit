@@ -29,7 +29,7 @@ const X_FORWARDED_HOST: &str = "x-forwarded-host";
 ///    every other control or non-ASCII character.
 ///
 /// IPv4 literals (`127.0.0.1`) are valid [`DomainName`]s and are returned as they are; IPv6
-/// literals (`[::1]`) never are. M1 supports ASCII hosts only: an internationalised host must
+/// literals (`[::1]`) never are. Only ASCII hosts are supported: an internationalised host must
 /// arrive as punycode (`xn--..`), and a Unicode host is `None`.
 ///
 /// The function never panics, for any input, and `normalize_host(name.as_str())` returns `name`

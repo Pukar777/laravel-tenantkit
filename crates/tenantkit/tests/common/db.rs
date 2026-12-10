@@ -116,6 +116,8 @@ pub async fn seed_tenant(id: &str, status: TenantStatus, domains: &[&str]) -> Te
         Ready => &[Provisioning, Ready],
         Suspended => &[Provisioning, Ready, Suspended],
         Deleted => &[Deleted],
+        // `TenantStatus` is `#[non_exhaustive]`: a new status needs its path added here.
+        other => panic!("seed_tenant has no lifecycle path to `{other}`"),
     };
     let mut from = Pending;
     for next in path {

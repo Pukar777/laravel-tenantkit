@@ -6,8 +6,7 @@
 //! `pending -> provisioning -> ready | failed`. Every step is idempotent, so a `failed` (or
 //! `pending`) tenant is resumed by running [`Provisioning::create`] again. A tenant left in
 //! `provisioning` by a crash answers [`TenancyError::Conflict`] until it is recovered by hand
-//! (plan Q14; a retry command arrives with M2). The reason for a failure is logged, not stored
-//! (plan Q13).
+//! (0.1 has no retry command). The reason for a failure is logged, not stored.
 
 #[cfg(feature = "postgres")]
 mod postgres;
@@ -58,6 +57,11 @@ pub trait Provisioner: Send + Sync + 'static {
 }
 
 /// A token that proves the caller meant to destroy one specific tenant's storage.
+///
+/// It is made for one id and [`matches`](Self::matches) only that id, so a token made for one
+/// tenant can never drop another's database. A destroy with a token for another tenant fails
+/// before anything is dropped. The token is one of two guards: [`Provisioning::destroy`] also
+/// refuses to run unless `TENANCY_ALLOW_DESTRUCTIVE=true`. Neither guard authenticates a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropConfirmation(TenantId);
 

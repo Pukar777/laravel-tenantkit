@@ -65,10 +65,10 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// It is **appended**, so it runs after the framework's `TrustHosts`, which this provider leaves
 /// untouched: in production `TrustHosts` rejects a host that is not under `APP_URL`, so custom
-/// domains need those hosts in the application's own `trust_hosts([..])` until M2. Global
+/// domains need those hosts in the application's own `trust_hosts([..])` (0.1 has no per-domain gate). Global
 /// middleware an application prepends, or installs before this one, runs outside any tenant:
-/// keep it free of database access. Until M2 adds `central_only` and `tenant_only` route
-/// middleware, a central route reached on a tenant host runs in that tenant's scope. On a
+/// keep it free of database access. 0.1 has no `central_only` or `tenant_only` route
+/// middleware, so a central route reached on a tenant host runs in that tenant's scope. On a
 /// central host the middleware runs the request inside [`Tenancy::central`], so
 /// [`is_central`](crate::tenancy::is_central) is true there.
 ///
@@ -222,7 +222,7 @@ fn sqlite_directory(targets: &TemplateTargets) -> Result<PathBuf, TenancyError> 
 }
 
 /// An on-demand handle with the template's configuration, for the PostgreSQL admin statements.
-/// Never a named connection: their constructors refuse it (M1-04).
+/// Never a named connection: their constructors refuse it.
 #[cfg(feature = "postgres")]
 fn admin_handle(
     manager: &DatabaseManager,

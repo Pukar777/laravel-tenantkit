@@ -26,6 +26,19 @@ pub enum Identified {
 }
 
 /// Identifies the tenant of an HTTP request from its host.
+///
+/// # Fails closed
+///
+/// A request is central only when its host **exactly** equals a configured central domain. A
+/// host that does not parse, that no resolver recognises or that names a `deleted` tenant is a
+/// 404 (`TenancyError::TenantNotFound`) and never falls back to central. A request that names
+/// its host in two ways that disagree is a 400 before any lookup. A tenant that is not `ready`
+/// is a 503 and its handler never runs. A failing lookup is an error, never "not found" and
+/// never central.
+///
+/// What it does not do: it identifies by host only (no header, path or token), and it does not
+/// know whether a route should be central or tenant: 0.1 has no route-level central or tenant
+/// middleware, so a central route reached on a tenant host runs in that tenant's scope.
 #[derive(Debug)]
 pub struct Identification {
     chain: ResolverChain,

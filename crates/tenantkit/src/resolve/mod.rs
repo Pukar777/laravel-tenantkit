@@ -1,6 +1,6 @@
 //! Tenant resolvers: how an HTTP request becomes a tenant.
 //!
-//! M1 resolves by **host only**, and every resolver here is *trusted*: the host comes from
+//! 0.1 resolves by **host only**, and every resolver here is *trusted*: the host comes from
 //! [`Request::host`](laravel::http::Request::host), which the framework derives from the `Host`
 //! header (and from the `X-Forwarded-Host` of a configured trusted proxy, never otherwise).
 //!
@@ -52,8 +52,8 @@ pub trait Resolver: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
     /// Whether the source cannot be forged by the client. Host-derived resolvers return `true`;
-    /// header and token resolvers return `false` and need the authorizer gate of ADR-0006, which
-    /// [`ResolverChain::try_new`] does not offer in M1.
+    /// header and token resolvers return `false` and need an authorizer gate, which
+    /// [`ResolverChain::try_new`] does not offer in 0.1.
     fn trusted(&self) -> bool;
 
     /// The tenant for this request, `Ok(None)` when this resolver does not recognise it, and an

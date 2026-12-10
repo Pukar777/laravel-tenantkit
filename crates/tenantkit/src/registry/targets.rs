@@ -1,6 +1,6 @@
 //! [`TemplateTargets`]: derives a tenant's connection target from the template connection.
 //!
-//! In M1 the target depends only on the tenant id and the template (ADR-0005, plan R7): the
+//! In 0.1 the target depends only on the tenant id and the template: the
 //! database name (`tenant_<id>`) or the file (`<dir>/<id>.sqlite`). Nothing here can choose the
 //! connection *name*; the registry always uses [`naming::connection_name`].
 

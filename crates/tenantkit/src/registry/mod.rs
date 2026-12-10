@@ -1,4 +1,4 @@
-//! The bounded connection registry (ADR-0005, SEC-11).
+//! The bounded connection registry.
 //!
 //! A tenant's runtime connection is named `tenant:<id>` ([`naming::connection_name`]) and lives
 //! in the framework's [`DatabaseManager`]. The [`ConnectionRegistry`] decides which of those
@@ -116,6 +116,16 @@ impl std::fmt::Debug for Lease {
 
 /// The bounded, LRU, fingerprint-validated registry of tenant connections. See the
 /// [module docs](self).
+///
+/// # Fails closed
+///
+/// A connection name is always derived from the tenant id (`tenant:<id>`), never chosen by a
+/// caller, and a pool is reused only while its [`Fingerprint`] equals the one the tenant's target
+/// has now. A target that cannot be built, or that would reach the central database or the
+/// template's own database, is an error from [`ensure`](Self::ensure), and nothing is registered.
+/// What the registry does **not** do: it does not check that the tenant's database exists, and it
+/// never evicts a pool that has work in flight, so the number of open pools can exceed the
+/// capacity under load (the cap is soft).
 pub struct ConnectionRegistry {
     ledger: Mutex<Ledger>,
     sink: Arc<dyn ConnectionSink>,

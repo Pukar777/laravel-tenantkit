@@ -1,29 +1,131 @@
 //! # tenantkit
 //!
-//! Multi-tenancy toolkit for [Laravel Rust](https://github.com/laravel/rust-framework)
-//! applications: tenant identification, explicit tenant context, and
-//! isolation strategies (database per tenant, shared database, schema per
-//! tenant).
+//! Multi-tenancy for [Laravel Rust](https://github.com/laravel/rust-framework) applications
+//! (`laravel-rust` 0.2.x): one database per tenant, tenants identified by host, tenant code run
+//! in an explicit scope.
 //!
-//! **Status: pre-alpha. The public API is growing step by step; so far it
-//! holds the database-free core types: [`TenantId`], [`DomainName`],
-//! [`TenantStatus`], [`Strategy`], [`Tenant`], [`NewTenant`], [`TenantRef`],
-//! the error types ([`TenancyError`], [`BootCheckError`]), the
-//! [`TenancyConfig`] section with its [`ConnectionBudget`], the [`naming`]
-//! helpers, and the tenant context ([`tenancy`]: `run`, `central`, `current`,
-//! `spawn`, the [`Tenancy`] runtime, the [`Bootstrapper`] trait and the
-//! [`ContextCarrier`]), and, with a database driver feature, the central tables and
-//! [`TenantRepository`], the bounded [`ConnectionRegistry`] with the [`DatabaseBootstrapper`],
-//! [`Provisioning`] with its [`Provisioner`]s, the [`TenantMigrator`] with its
-//! [`MigrationLock`]s, and host-based identification ([`resolve`]: [`HostPolicy`],
-//! [`SubdomainResolver`], [`DomainResolver`], [`ResolverChain`], [`Identification`] and the
-//! [`identify_tenant`] middleware), and the [`TenancyServiceProvider`] that wires it all together
-//! with the boot checks ([`run_boot_checks`]) and the commands `tenants:create`,
-//! `tenants:list` and `tenants:migrate`.**
+//! **Status: an early 0.1 release.** It isolates tenant *databases* on PostgreSQL 13 or newer
+//! and on SQLite. It does not isolate the cache, queues, storage, mail or sessions, and it has no
+//! shared-database or schema-per-tenant strategy yet. Read `docs/limits-and-operations.md`
+//! (shipped in this crate) before you rely on it.
 //!
-//! The concepts this crate implements are described in `PROJECT.md` at
-//! the repository root (overview, isolation strategies, tenant
-//! identification) and the design decisions in `docs/adr/`.
+//! ## The isolation model
+//!
+//! Each tenant owns a database (PostgreSQL) or a file (SQLite), so a query can only see one
+//! tenant's rows. The tenant is explicit: it is a task-local scope set by [`tenancy::run`] (the
+//! identification middleware does this for every request), never a global, and code outside a
+//! scope has no tenant. It fails closed: an unknown host is a 404, a tenant that is not `ready`
+//! is a 503, [`tenancy::current`] outside a scope is an error and never a default tenant, and an
+//! unsafe configuration stops the application at boot.
+//!
+//! ## Features
+//!
+//! No feature is on by default. Without a database driver feature the crate still compiles, but
+//! it exposes only the pure types (ids, statuses, errors, configuration, the tenant scope and the
+//! resolver traits); the provider, the registry, provisioning and the commands need a driver.
+//!
+//! | Feature | Effect |
+//! |---|---|
+//! | `postgres` | PostgreSQL provisioning (`CREATE DATABASE`, `DROP DATABASE`), the advisory migration lock and a `postgres://` template. Enables `laravel-rust/database-postgres`. |
+//! | `sqlite` | SQLite provisioning (one file per tenant) and the file migration lock. Enables `laravel-rust/database-sqlite`. |
+//! | `mysql` | Reserved. It only enables `laravel-rust/database-mysql` so the crate compiles. A MySQL or MariaDB template is refused at boot with [`BootCheckError::TemplateConnectionUnusable`]. |
+//! | `redis` | Reserved. It only enables `laravel-rust/redis`. Nothing in tenantkit uses Redis yet. |
+//! | `s3` | Reserved. It only enables `laravel-rust/s3`. Nothing in tenantkit uses S3 yet. |
+//!
+//! ## Quick start
+//!
+//! The example compiles but is not run (it needs a database). The guides in the crate's `docs/`
+//! directory walk through the same steps with a working application.
+//!
+//! ```toml
+//! [dependencies]
+//! laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+//! tenantkit = { version = "0.1", features = ["sqlite"] }
+//! ```
+//!
+//! ```env
+//! DB_CONNECTION=sqlite
+//! DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc
+//! DB_QUEUE_CONNECTION=sqlite
+//! TENANCY_CENTRAL_DOMAINS=app.test
+//! ```
+//!
+//! ```no_run
+//! # #[cfg(any(feature = "postgres", feature = "sqlite"))]
+//! # mod quickstart {
+//! use std::sync::Arc;
+//!
+//! use laravel::Application;
+//! use laravel::console::{Console, command};
+//! use laravel::container::Inject;
+//! use laravel::db;
+//! use tenantkit::{
+//!     CreateTenant, DomainName, Provisioning, TenancyServiceProvider, TenantId, TenantRepository,
+//!     tenancy,
+//! };
+//!
+//! // Your tenant migrations live in `database/tenant_migrations/`. They are compiled into the
+//! // binary and handed to the provider. They are never passed to `with_migrations`.
+//! //
+//! //     laravel::db::migrations!(fn tenant_migrations = "database/tenant_migrations");
+//! # fn tenant_migrations() -> laravel::db::Migrations { laravel::db::Migrations::default() }
+//!
+//! /// Registers tenantkit: services, central migrations, commands and the identification
+//! /// middleware.
+//! pub fn configure() -> laravel::foundation::ApplicationBuilder {
+//!     Application::configure().with_providers(|providers| {
+//!         providers.add(TenancyServiceProvider::new(tenant_migrations()));
+//!     })
+//! }
+//!
+//! /// Creates a tenant: central row, database, tenant migrations, then `ready`.
+//! pub async fn onboard(provisioning: Inject<Provisioning>) -> laravel::Result<()> {
+//!     provisioning
+//!         .create(CreateTenant {
+//!             id: TenantId::parse("acme")?,
+//!             domains: vec![DomainName::parse("acme.app.test")?],
+//!             data: serde_json::json!({}),
+//!         })
+//!         .await?;
+//!     Ok(())
+//! }
+//!
+//! /// Runs code for one tenant outside a request. Inside `tenancy::run`, the default connection
+//! /// is that tenant's database, and no connection is named anywhere.
+//! #[command("projects:count")]
+//! pub async fn count_projects(
+//!     id: TenantId,
+//!     console: &mut Console,
+//!     tenants: Inject<dyn TenantRepository>,
+//! ) -> laravel::Result<()> {
+//!     let Some(tenant) = tenants.find(&id).await? else {
+//!         console.error(format!("tenant `{id}` was not found"));
+//!         return Ok(());
+//!     };
+//!     let count = tenancy::run(Arc::new(tenant), async {
+//!         db::query!("SELECT COUNT(*) FROM projects").scalar::<i64>().await
+//!     })
+//!     .await??;
+//!     console.line(format!("{id}: {} projects", count.unwrap_or(0)));
+//!     Ok(())
+//! }
+//! # }
+//! # fn main() {}
+//! ```
+//!
+//! In a request handler you do not call [`tenancy::run`]: the identification middleware already
+//! did. The handler reads [`tenancy::current`] when it needs the tenant and queries the default
+//! connection.
+//!
+//! ## Where to go next
+//!
+//! * `docs/quickstart.md`: install, configure, create a tenant, serve it.
+//! * `docs/configuration.md`: every `TENANCY_*` variable, the connection budget and every boot
+//!   error.
+//! * `docs/limits-and-operations.md`: what 0.1 does not do and how to run it safely.
+//!
+//! The concepts behind the crate are in `PROJECT.md` and the decisions in `docs/adr/` of the
+//! repository.
 #![forbid(unsafe_code)]
 
 /// Compiles the items only when a database driver feature is enabled. The framework's `database`

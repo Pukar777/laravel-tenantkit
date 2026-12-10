@@ -13,7 +13,7 @@ use crate::tenant::Tenant;
 /// The registry registers (or revalidates) the tenant's pool and takes the lease in one critical
 /// section, so the pool cannot be evicted between registration and use. The connection override
 /// is a task-local and the lease lives in the future's state, so both are released on normal
-/// completion, early return, panic and cancellation (ADR-0003).
+/// completion, early return, panic and cancellation.
 ///
 /// The override always names the tenant's own connection, wherever the run is started from: a
 /// tenant run nested inside [`central`](crate::tenancy::central) queries the tenant's database,

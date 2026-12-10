@@ -5,8 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - Unreleased
 
 ### Added
 
-- Initial workspace skeleton.
+- Core types: tenant id, domain name, tenant status and strategy, tenant, errors.
+- Explicit tenant scope (`tenancy::run`, `central`, `current`, `try_current`, `is_central`, `spawn`) with a bootstrapper chain.
+- A bounded, fingerprint-checked registry of tenant connection pools.
+- Host-based identification: subdomain and custom-domain resolvers, a resolver chain and the `identify_tenant` middleware. Unknown host is 404, a tenant that is not ready is 503, an ambiguous host is 400.
+- `TenancyServiceProvider` with the `TENANCY_*` configuration section and boot checks that stop an unsafe configuration.
+- Provisioning and tenant migrations for PostgreSQL (13 or newer) and SQLite, with a per-tenant migration lock.
+- The commands `tenants:create`, `tenants:list` and `tenants:migrate`.
+- Central migrations for the `tenants` and `domains` tables.
+- Guides in `crates/tenantkit/docs/`: quickstart, configuration reference, limits and operations.
+- Security scenarios SEC-04 (concurrent requests), SEC-05 (failure cleanup) and SEC-11 (connection reuse after a tenant switch), verified on PostgreSQL and SQLite in the testbed. SEC-04 does not cover cache or queue work, which 0.1 does not isolate.
+
+### Fixed
+
+- Concurrent tenant creation on a SQLite central database no longer fails with a lock timeout (`database is locked ... the busy timeout passed`), because `SqlTenantRepository` now queues its own central writes (exclusive) and reads (shared) first-come, first-served inside the process, one queue per central connection name. Queries outside that queue, such as other queries on the file or other processes, still depend on SQLite's busy handling, so use `?journal_mode=wal&busy_timeout=30000` (see `limits-and-operations.md`).
+
+### Known limits
+
+- Only the database is isolated. Cache, queues, file storage, mail and sessions are not.
+- Only a database per tenant. No shared-database or schema-per-tenant strategy.
+- MySQL and MariaDB are not provisioned.
+- Not published, and not run in production.
+
+See `crates/tenantkit/docs/limits-and-operations.md` for the full list.

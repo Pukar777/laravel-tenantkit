@@ -17,8 +17,8 @@
 //!   the caller's own `laravel::context`, so concurrent tasks overwrite each other's context
 //!   values and a write survives a panic. The context value written by the
 //!   [`ContextCarrier`] is therefore only a *mirror*: never authoritative and never read for
-//!   authorisation, including by the job middleware (jobs carry their `TenantRef` in their own
-//!   job data; see the ADR-0002 amendment). [`current`] is the source of truth.
+//!   authorisation, including by a job middleware (a job would carry its `TenantRef` in its own
+//!   job data; 0.1 has no job support). [`current`] is the source of truth.
 //!
 //! # Spawning
 //!
@@ -100,6 +100,13 @@ impl Tenancy {
     ///
     /// `fut` need not be `'static`. The tenant's status is **not** checked, so provisioning can
     /// enter a tenant that is still `provisioning`; callers that serve requests check it first.
+    ///
+    /// # Fails closed
+    ///
+    /// If any layer cannot be entered (for example the tenant's database target is refused),
+    /// `fut` is never polled and the error is returned: the code never runs against the wrong
+    /// database or with no database scope. The scope ends on every exit path, including a panic
+    /// and a dropped future.
     ///
     /// # Errors
     ///

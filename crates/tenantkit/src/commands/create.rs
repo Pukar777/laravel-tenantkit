@@ -12,9 +12,11 @@ use crate::provision::{CreateTenant, Provisioning};
 
 /// Create a tenant: register it, create its database, run its migrations and make it ready.
 ///
-/// The success line names the tenant and its status only. It has no migration count: the
-/// provisioning service runs the migrations but does not report how many ran (an accepted
-/// deviation from the plan); `tenants:migrate` reports counts.
+/// The success line names the tenant and its status only; it does not say how many migrations
+/// ran (`tenants:migrate` does). Run it again for a tenant left `failed` or `pending` to resume
+/// it. Only an id that is new, `pending` or `failed` is accepted: a `ready`, `suspended` or
+/// `deleted` tenant is refused with "tenant already exists", and one that is being provisioned
+/// right now with "conflicting concurrent change".
 #[derive(clap::Parser)]
 #[command(name = "tenants:create")]
 pub struct CreateTenantCommand {
