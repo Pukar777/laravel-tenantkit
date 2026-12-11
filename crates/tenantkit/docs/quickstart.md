@@ -6,7 +6,7 @@ tenantkit 0.1 is an early release. Read [limits-and-operations.md](limits-and-op
 
 How the code in this guide was checked:
 
-- A Rust block with a `Source:` line is copied line for line from the TaskBoard app in the tenantkit testbed (commit `2c2375a`). The testbed is a separate Laravel Rust app whose tests run against real PostgreSQL and SQLite. The lines are quoted, not edited. A script compared each block with the testbed file and line range named in its `Source:` line.
+- A Rust block with a `Source:` line is copied line for line from the TaskBoard app in the tenantkit testbed (commit `2c2375a`). The testbed is a separate Laravel Rust app whose tests run against real PostgreSQL and SQLite. The lines are quoted, not edited. A script compared each block with the testbed file and line range named in its `Source:` line. The testbed does not ship in the crate, and you do not need it: a `Source:` line only records where the block was checked.
 - The code in section 10 is the function that the crate-level documentation compiles (`cargo test -p tenantkit --doc --all-features`). The block in this guide is the same text.
 - The command output was produced by running these steps on a scratch app built from the testbed files, on SQLite.
 

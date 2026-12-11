@@ -9,7 +9,7 @@ Database-per-tenant tenancy for Laravel for Rust 0.2. tenantkit 0.1 isolates dat
 
 ## 1. Read the installed docs first
 
-Run `.agents/skills/tenantkit/scripts/docs-path.sh`. It prints the docs directory of the installed tenantkit. Open `<docs>/documentation.md`, then `quickstart.md` (setup), `configuration.md` (settings, boot errors) and `limits-and-operations.md` (what is not isolated, proxies, provisioning). For framework APIs use the `writing-laravel-rust-apps` skill. If the script says the package is not found, add tenantkit to `Cargo.toml` first.
+First add tenantkit to `Cargo.toml` (setup step 1): the script finds the docs through `cargo metadata`, so it fails until the dependency is there. Then run `.agents/skills/tenantkit/scripts/docs-path.sh`. It prints the docs directory of the installed tenantkit. Open `<docs>/documentation.md`, then `quickstart.md` (setup), `configuration.md` (settings, boot errors) and `limits-and-operations.md` (what is not isolated, proxies, provisioning). For framework APIs use the `writing-laravel-rust-apps` skill.
 
 ## 2. Setup checklist
 
@@ -18,7 +18,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 1. `Cargo.toml`: `laravel-rust = { version = "0.2", features = ["database-sqlite"] }` and `tenantkit = { version = "0.1", features = ["sqlite"] }`. There are no default features: name the driver on both crates (`database-postgres` and `postgres` for PostgreSQL).
 2. Put tenant migrations in their own directory, `database/tenant_migrations/`, never in `database/migrations/`. Compile them with `laravel::db::migrations!(pub fn tenant_migrations = "database/tenant_migrations");` and add `println!("cargo::rerun-if-changed=database/tenant_migrations");` to `build.rs`.
 3. Register the provider. Tenant migrations go to `TenancyServiceProvider::new(tenant_migrations())` and **never** to `with_migrations`; central migrations go to `with_migrations`.
-4. The central connection is the app's existing one. `DB_CONNECTION` must name it. Queue, cache and sessions that use the `database` driver must name it too (`DB_QUEUE_CONNECTION`, `DB_CACHE_CONNECTION`, `SESSION_CONNECTION`); boot checks these. Boot does not check failed jobs, job batches, feature flags or workflows: on the `database` driver pin them yourself (`DB_QUEUE_FAILED_CONNECTION`, `queue.batches.connection`, `DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`); see "Database-backed services that you must pin yourself" in `limits-and-operations.md`.
+4. The central connection is the app's existing one. `DB_CONNECTION` must name it. Queue, cache and sessions that use the `database` driver must name it too (`DB_QUEUE_CONNECTION`, `DB_CACHE_CONNECTION`, `SESSION_CONNECTION`); boot checks these. Boot does not check failed jobs, job batches, feature flags or workflows: on the `database` driver pin them yourself (`DB_QUEUE_FAILED_CONNECTION`, `queue.batches.connection`, `DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`). Set every one of these variables to the central connection's name (`sqlite` in step 5). The skeleton `.env` uses the `database` session and cache drivers and leaves `SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION` and `DB_QUEUE_FAILED_CONNECTION` empty. The framework reads an empty value as unset, which means the default connection: the tenant's database inside a tenant scope. Boot refuses that for the queue, cache and sessions only. `DB_CACHE_LOCK_CONNECTION` is the exception: leave it empty or set it to the central connection. See "Database-backed services that you must pin yourself" in `limits-and-operations.md`.
 5. `.env` (SQLite): `DB_CONNECTION=sqlite`, `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc`, `DB_QUEUE_CONNECTION=sqlite`, `TENANCY_CENTRAL_DOMAINS=app.test`. PostgreSQL needs `DATABASE_URL` as a URL.
 6. `cargo run -- migrate`, then `cargo run -- tenants:create acme --domain acme.app.test`. The id is 3 to 40 characters (lowercase letters, digits, underscore; starts with a letter). `--domain` is required. An id with an underscore cannot be a host label.
 
@@ -26,6 +26,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 
 - On a tenant host a request handler runs inside that tenant's scope, and the default connection is the tenant's database: use `db::query!` and never name a connection. On a central host the same handler runs in the central scope against the central database, so a tenant-only handler starts with `tenantkit::tenancy::current()?` even when it does not need the tenant; a central-host request then fails closed (500 `NoTenant`) instead of reading central tables.
 - Global middleware runs before identification, outside any tenant, on the central connection. Keep tenant data access out of it.
+- Writes use the framework's query methods: `db::query!(..).insert()`, `.insert_returning_id()`, `.update()`, `.delete()` or `.statement()`. There is no `.execute()`.
 - Get the tenant with `tenantkit::tenancy::current()?`. It is an error (500 `NoTenant`) on a central host, outside a scope and inside `central`. It never returns a default tenant.
 - A route that must serve only central hosts starts with `laravel::abort_unless(tenantkit::tenancy::is_central(), 404)?;`. There is no central-only route middleware in 0.1.
 - Outside a request (command, script, test), enter a tenant with `tenantkit::tenancy::run(Arc::new(tenant), async { .. }).await??`. The first `?` is entering the tenant, the second is your future. `run` does not check the tenant's status.
@@ -65,7 +66,7 @@ The tenant comes from the request host only. Never select a tenant by header, pa
 
 ## 6. Testing
 
-Never call `refresh_database()` in a test that touches tenants, and do not use the skeleton's `testing::create()` for them: it calls `refresh_database()`, which pins connections in transactions and breaks tenant switching. Build a fresh application per test, with its own central database and tenant directory, and request with the tenant's host. Add `tempfile` and `serde_json` as dev-dependencies.
+Never call `refresh_database()` in a test that touches tenants, and do not use the skeleton's `testing::create()` for them: it calls `refresh_database()`, which pins connections in transactions and breaks tenant switching. Build a fresh application per test, with its own central database and tenant directory, and request with the tenant's host. Add `tempfile` and `serde_json` as dev-dependencies. Keep the other test overrides of the skeleton's `src/testing.rs` (its `with_envs` list, such as `FEATURE_STORE` and `WORKFLOW_STORE`) in your builder; drop only `.refresh_database()`.
 
 Tests that touch no tenant keep `testing::create()` and its `refresh_database()`, but they boot the provider too: add `TENANCY_CENTRAL_DOMAINS=app.test,localhost` to `.env.testing` (`localhost` is the host the generated tests request), or they fail with `CentralDomainsMissing` or 404.
 
@@ -91,6 +92,7 @@ fn create() -> Application {
     let central = scratch("central.sqlite");
     app::configure() // the application's own builder
         .for_testing(env!("CARGO_MANIFEST_DIR"))
+        // Copy the `.with_envs([..])` list from src/testing.rs here; never `.refresh_database()`.
         .with_env("DB_CONNECTION", "sqlite")
         .with_env("DATABASE_URL", format!("sqlite://{}?mode=rwc", central.display()))
         .with_env("QUEUE_CONNECTION", "sync")
