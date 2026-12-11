@@ -98,7 +98,7 @@ The guides ship in this crate, in `docs/`:
 - `docs/configuration.md`: every `TENANCY_*` variable, the connection budget and every boot error.
 - `docs/limits-and-operations.md`: what 0.1 does not do and how to run it safely.
 
-The API documentation is on docs.rs once the crate is published.
+The API documentation is on [docs.rs](https://docs.rs/laravel-tenantkit).
 
 ## License
 

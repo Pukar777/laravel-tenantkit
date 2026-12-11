@@ -2,7 +2,7 @@
 
 tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.2.x) applications. Version 0.1 isolates tenants with one database per tenant. The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
-> **Pre-alpha warning:** version 0.1.0 is a release candidate. It is not published and it has not run in production. Do not use it for data you cannot lose or expose.
+> **Early release:** version 0.1.0 is the first release. It has not run in production. Do not use it for data you cannot lose or expose.
 
 ## Using a coding agent?
 
@@ -55,7 +55,6 @@ An `llms.txt` is an open item, for when a docs site exists.
 - No shared-database or schema-per-tenant strategy.
 - No MySQL or MariaDB provisioning.
 - No central-only and tenant-only route middleware, no per-domain verification, no command to retry a tenant stuck in `provisioning`.
-- Not published to crates.io.
 
 The full list, with what to do about each, is in [limits-and-operations.md](crates/tenantkit/docs/limits-and-operations.md).
 

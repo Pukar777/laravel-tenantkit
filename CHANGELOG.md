@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Only the database is isolated. Cache, queues, file storage, mail and sessions are not.
 - Only a database per tenant. No shared-database or schema-per-tenant strategy.
 - MySQL and MariaDB are not provisioned.
-- Not published, and not run in production.
+- Not yet run in production.
 
 See `crates/tenantkit/docs/limits-and-operations.md` for the full list.
 
