@@ -26,7 +26,7 @@ laravel-rust = { version = "0.2", features = ["database-sqlite"] }
 tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
-For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. The `mysql`, `redis` and `s3` features exist but do nothing useful in 0.1: a MySQL or MariaDB template is refused at boot.
+For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. To use an unpublished copy of tenantkit, write `path = "<dir>"` in place of `version = "0.1"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `tenantkit-0.1.0` in an unpacked `.crate`), relative to your `Cargo.toml`. The `mysql`, `redis` and `s3` features exist but do nothing useful in 0.1: a MySQL or MariaDB template is refused at boot.
 
 ## 2. Point the central connection at your own database
 

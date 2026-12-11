@@ -15,10 +15,17 @@ First add tenantkit to `Cargo.toml` (setup step 1): the script finds the docs th
 
 Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same content.
 
-1. `Cargo.toml`: `laravel-rust = { version = "0.2", features = ["database-sqlite"] }` and `tenantkit = { version = "0.1", features = ["sqlite"] }`. There are no default features: name the driver on both crates (`database-postgres` and `postgres` for PostgreSQL).
+1. `Cargo.toml`: `laravel-rust = { version = "0.2", features = ["database-sqlite"] }` and `tenantkit = { version = "0.1", features = ["sqlite"] }`. There are no default features: name the driver on both crates (`database-postgres` and `postgres` for PostgreSQL). For an unpublished copy, write `path = "<dir>"` in place of `version = "0.1"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `tenantkit-0.1.0` in an unpacked `.crate`), relative to your `Cargo.toml`.
 2. Put tenant migrations in their own directory, `database/tenant_migrations/`, never in `database/migrations/`. Compile them with `laravel::db::migrations!(pub fn tenant_migrations = "database/tenant_migrations");` and add `println!("cargo::rerun-if-changed=database/tenant_migrations");` to `build.rs`.
 3. Register the provider. Tenant migrations go to `TenancyServiceProvider::new(tenant_migrations())` and **never** to `with_migrations`; central migrations go to `with_migrations`.
-4. The central connection is the app's existing one. `DB_CONNECTION` must name it. Queue, cache and sessions that use the `database` driver must name it too (`DB_QUEUE_CONNECTION`, `DB_CACHE_CONNECTION`, `SESSION_CONNECTION`); boot checks these. Boot does not check failed jobs, job batches, feature flags or workflows: on the `database` driver pin them yourself (`DB_QUEUE_FAILED_CONNECTION`, `queue.batches.connection`, `DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`). Set every one of these variables to the central connection's name (`sqlite` in step 5). The skeleton `.env` uses the `database` session and cache drivers and leaves `SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION` and `DB_QUEUE_FAILED_CONNECTION` empty. The framework reads an empty value as unset, which means the default connection: the tenant's database inside a tenant scope. Boot refuses that for the queue, cache and sessions only. `DB_CACHE_LOCK_CONNECTION` is the exception: leave it empty or set it to the central connection. See "Database-backed services that you must pin yourself" in `limits-and-operations.md`.
+4. The central connection is the app's existing one. `DB_CONNECTION` must name it. Queue, cache and sessions that use the `database` driver must name it too (`DB_QUEUE_CONNECTION`, `DB_CACHE_CONNECTION`, `SESSION_CONNECTION`); boot checks these. Boot does not check failed jobs, job batches, feature flags or workflows: on the `database` driver pin them yourself (`DB_QUEUE_FAILED_CONNECTION`, `queue.batches.connection`, `DB_FEATURE_CONNECTION`, `DB_WORKFLOW_CONNECTION`). Set every one of these variables to the central connection's name (`sqlite` in step 5). The skeleton `.env` uses the `database` session and cache drivers and leaves `SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION` and `DB_QUEUE_FAILED_CONNECTION` empty. The framework reads an empty value as unset, which means the default connection: the tenant's database inside a tenant scope. Boot refuses that for the queue, cache and sessions only. `DB_CACHE_LOCK_CONNECTION` is the exception: leave it empty or set it to the central connection. See "Database-backed services that you must pin yourself" in `limits-and-operations.md`. This sets them all in `.env`; replace `sqlite` with your central connection's name, and run it again with `f=.env.example`:
+
+   ```sh
+   f=.env; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"
+   for k in SESSION_CONNECTION DB_CACHE_CONNECTION DB_QUEUE_CONNECTION DB_QUEUE_FAILED_CONNECTION DB_FEATURE_CONNECTION DB_WORKFLOW_CONNECTION; do
+     if grep -q "^$k=" "$f"; then sed -i.bak "s/^$k=.*/$k=sqlite/" "$f"; else printf '%s=sqlite\n' "$k" >> "$f"; fi
+   done; rm -f "$f.bak"
+   ```
 5. `.env` (SQLite): `DB_CONNECTION=sqlite`, `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc`, `DB_QUEUE_CONNECTION=sqlite`, `TENANCY_CENTRAL_DOMAINS=app.test`. PostgreSQL needs `DATABASE_URL` as a URL.
 6. `cargo run -- migrate`, then `cargo run -- tenants:create acme --domain acme.app.test`. The id is 3 to 40 characters (lowercase letters, digits, underscore; starts with a letter). `--domain` is required. An id with an underscore cannot be a host label.
 
@@ -35,6 +42,39 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 - A queued job does not carry the tenant in 0.1. Put the tenant id in the job data and enter the scope with `tenancy::run`.
 - Never keep tenant data in a `static`, `OnceLock`, `thread_local!` or process-wide cache. Cache keys are shared by all tenants: prefix them with the tenant id or do not cache tenant data.
 - Never read the tenant from `laravel::context`. Use `tenancy::current()`.
+
+A tenant-only handler and a central-only handler (`quickstart.md` steps 8 and 9 show the same patterns):
+
+```rust
+use laravel::db;
+use laravel::prelude::*;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+#[derive(Serialize, db::FromRow)]
+struct Row {
+    id: i64,
+    name: String,
+}
+
+// Tenant hosts only: `current()?` comes first, so a central host gets 500 `NoTenant`.
+pub async fn tenant_index() -> laravel::Result<Json<Value>> {
+    let tenant = tenantkit::tenancy::current()?.id.to_string();
+    let rows = db::query!("SELECT id, name FROM projects ORDER BY id")
+        .select_as::<Row>()
+        .await?;
+    Ok(Json(json!({ "tenant": tenant, "rows": rows })))
+}
+
+// Central hosts only: a tenant host gets 404 before any query runs.
+pub async fn central_index() -> laravel::Result<Json<Value>> {
+    laravel::abort_unless(tenantkit::tenancy::is_central(), 404)?;
+    let rows = db::query!("SELECT id, name FROM plans ORDER BY id")
+        .select_as::<Row>()
+        .await?;
+    Ok(Json(json!({ "rows": rows })))
+}
+```
 
 ## 4. Boot errors
 
