@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# A placeholder with no public API yet; it is not published until it has one.
+publish = false
 
 [features]
 default = []

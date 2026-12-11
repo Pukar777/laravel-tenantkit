@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-# TODO: set `repository` once the public repository URL is decided.
+repository = "https://github.com/Pukar777/tenantkit"
 
 [workspace.dependencies]
 laravel = { package = "laravel-rust", version = ">=0.2, <0.3", default-features = false }
