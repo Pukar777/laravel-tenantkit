@@ -16,15 +16,15 @@ test:
 	cargo nextest run --workspace --all-features
 
 test-features:
-	cargo build -p tenantkit --no-default-features --features postgres
-	cargo build -p tenantkit --no-default-features --features mysql
-	cargo build -p tenantkit --no-default-features --features sqlite
+	cargo build -p laravel-tenantkit --no-default-features --features postgres
+	cargo build -p laravel-tenantkit --no-default-features --features mysql
+	cargo build -p laravel-tenantkit --no-default-features --features sqlite
 
 test-doc:
-	cargo test -p tenantkit --doc --all-features
+	cargo test -p laravel-tenantkit --doc --all-features
 
 doc:
-	RUSTDOCFLAGS="-D warnings" cargo doc -p tenantkit --no-deps --all-features
+	RUSTDOCFLAGS="-D warnings" cargo doc -p laravel-tenantkit --no-deps --all-features
 
 coverage:
 	cargo llvm-cov nextest --workspace --all-features

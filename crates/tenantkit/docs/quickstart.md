@@ -7,7 +7,7 @@ tenantkit 0.1 is an early release. Read [limits-and-operations.md](limits-and-op
 How the code in this guide was checked:
 
 - A Rust block with a `Source:` line is copied line for line from the TaskBoard app in the tenantkit testbed (commit `2c2375a`). The testbed is a separate Laravel Rust app whose tests run against real PostgreSQL and SQLite. The lines are quoted, not edited. A script compared each block with the testbed file and line range named in its `Source:` line. The testbed does not ship in the crate, and you do not need it: a `Source:` line only records where the block was checked.
-- The code in section 10 is the function that the crate-level documentation compiles (`cargo test -p tenantkit --doc --all-features`). The block in this guide is the same text.
+- The code in section 10 is the function that the crate-level documentation compiles (`cargo test -p laravel-tenantkit --doc --all-features`). The block in this guide is the same text.
 - The command output was produced by running these steps on a scratch app built from the testbed files, on SQLite.
 
 ## What you need
@@ -23,10 +23,10 @@ Add the crate and turn on one database driver. tenantkit has no default features
 ```toml
 [dependencies]
 laravel-rust = { version = "0.2", features = ["database-sqlite"] }
-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
-For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. To use an unpublished copy of tenantkit, write `path = "<dir>"` in place of `version = "0.1"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `tenantkit-0.1.0` in an unpacked `.crate`), relative to your `Cargo.toml`. The `mysql`, `redis` and `s3` features exist but do nothing useful in 0.1: a MySQL or MariaDB template is refused at boot.
+For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. To use an unpublished copy of tenantkit, write `path = "<dir>"` in place of `version = "0.1"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `laravel-tenantkit-0.1.0` in an unpacked `.crate`), relative to your `Cargo.toml`. The `mysql`, `redis` and `s3` features exist but do nothing useful in 0.1: a MySQL or MariaDB template is refused at boot.
 
 ## 2. Point the central connection at your own database
 
@@ -95,7 +95,7 @@ The provider does the rest:
 - appends the identification middleware to the global middleware, after the framework's `TrustHosts`;
 - runs the boot checks and refuses to start an unsafe configuration.
 
-A compiled version of this registration, with a signup function and a command, is in the crate-level documentation (`cargo doc -p tenantkit --open`).
+A compiled version of this registration, with a signup function and a command, is in the crate-level documentation (`cargo doc -p laravel-tenantkit --open`).
 
 ## 4. Set the environment
 

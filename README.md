@@ -1,6 +1,6 @@
 # tenantkit
 
-tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.2.x) applications. Version 0.1 isolates tenants with one database per tenant.
+tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.2.x) applications. Version 0.1 isolates tenants with one database per tenant. The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
 > **Pre-alpha warning:** version 0.1.0 is a release candidate. It is not published and it has not run in production. Do not use it for data you cannot lose or expose.
 
@@ -11,7 +11,7 @@ tenantkit ships a version-matched agent skill, so an agent does not have to gues
 ```toml
 [dependencies]
 laravel-rust = { version = "0.2", features = ["database-sqlite"] }
-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
 Then wire the provider and the `.env` as the quickstart describes, and run:
@@ -23,7 +23,7 @@ cargo run -- tenants:install-skill
 The command copies the skill into `.agents/skills/tenantkit/`. It only runs once the provider and the `.env` are in place, because a provider that fails its boot checks makes every command exit 1. For an app that is not wired yet, copy the skill by hand from the tenantkit package source (run it in the app directory):
 
 ```sh
-mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="tenantkit"))')/agents/skills/tenantkit" .agents/skills/
+mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="laravel-tenantkit"))')/agents/skills/tenantkit" .agents/skills/
 ```
 
 Paste this prompt to your agent:

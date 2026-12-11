@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The package is named `laravel-tenantkit`; the library is imported as `tenantkit`.
 - Core types: tenant id, domain name, tenant status and strategy, tenant, errors.
 - Explicit tenant scope (`tenancy::run`, `central`, `current`, `try_current`, `is_central`, `spawn`) with a bootstrapper chain.
 - A bounded, fingerprint-checked registry of tenant connection pools.
@@ -34,4 +35,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See `crates/tenantkit/docs/limits-and-operations.md` for the full list.
 
-[0.1.0]: https://github.com/Pukar777/tenantkit/releases/tag/v0.1.0
+[0.1.0]: https://github.com/Pukar777/laravel-tenantkit/releases/tag/v0.1.0

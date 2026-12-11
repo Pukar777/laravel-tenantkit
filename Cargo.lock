@@ -2878,6 +2878,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-tenantkit"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust",
+ "laravel-rust-database",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "laravel-vite-rust"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4260,25 +4275,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "tenantkit"
-version = "0.1.0"
-dependencies = [
- "laravel-rust",
- "laravel-rust-database",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "tenantkit-testing"
 version = "0.1.0"
 dependencies = [
- "tenantkit",
+ "laravel-tenantkit",
 ]
 
 [[package]]

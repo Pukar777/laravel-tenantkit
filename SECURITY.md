@@ -5,7 +5,7 @@ tenantkit exists to enforce tenant isolation, so we treat security reports serio
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through GitHub's private vulnerability
-reporting: https://github.com/Pukar777/tenantkit/security/advisories/new (the "Report a vulnerability"
+reporting: https://github.com/Pukar777/laravel-tenantkit/security/advisories/new (the "Report a vulnerability"
 button under the repository's Security tab). Do not open a public issue for
 security problems.
 

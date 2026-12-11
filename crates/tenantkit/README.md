@@ -1,6 +1,6 @@
 # tenantkit
 
-Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.2.x).
+Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.2.x). The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
 tenantkit 0.1 is an early release. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it.
 
@@ -11,7 +11,7 @@ tenantkit ships a version-matched agent skill, so an agent does not have to gues
 ```toml
 [dependencies]
 laravel-rust = { version = "0.2", features = ["database-sqlite"] }
-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
 Then wire the provider and the `.env` as `docs/quickstart.md` describes, and run:
@@ -23,7 +23,7 @@ cargo run -- tenants:install-skill
 The command copies the skill into `.agents/skills/tenantkit/`. It only runs once the provider and the `.env` are in place, because a provider that fails its boot checks makes every command exit 1. For an app that is not wired yet, copy the skill by hand from the tenantkit package source (run it in the app directory):
 
 ```sh
-mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="tenantkit"))')/agents/skills/tenantkit" .agents/skills/
+mkdir -p .agents/skills && cp -r "$(cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="laravel-tenantkit"))')/agents/skills/tenantkit" .agents/skills/
 ```
 
 Paste this prompt to your agent:
@@ -51,7 +51,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 ```toml
 [dependencies]
 laravel-rust = { version = "0.2", features = ["database-sqlite"] }
-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
 Use `database-postgres` and `postgres` for PostgreSQL. No feature is on by default.

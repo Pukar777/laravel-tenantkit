@@ -1,6 +1,6 @@
 # tenantkit
 
-tenantkit is a database-per-tenant multi-tenancy crate for Laravel Rust (`laravel-rust` 0.2.x). It is pre-1.0 (0.1.0 is a release candidate) and not published to crates.io.
+tenantkit is a database-per-tenant multi-tenancy crate for Laravel Rust (`laravel-rust` 0.2.x). The package is `laravel-tenantkit`; the library is imported as `tenantkit`. It is pre-1.0.
 
 ## Project Layout
 
@@ -17,8 +17,8 @@ tenantkit is a database-per-tenant multi-tenancy crate for Laravel Rust (`larave
 - Full gate: `make check` (fmt, clippy `-D warnings`, `cargo deny`, `cargo audit`, rustdoc).
 - Tests: `make test` (`cargo nextest run --workspace --all-features`); doctests: `make test-doc`.
 - Driver builds: `make test-features` (postgres, mysql and sqlite, each alone).
-- Rustdoc: `RUSTDOCFLAGS="-D warnings" cargo doc -p tenantkit --no-deps --all-features` (same as `make doc`).
-- Stress one test binary: `cargo nextest run -p tenantkit --all-features -E 'binary(registry)' --stress-count 20`.
+- Rustdoc: `RUSTDOCFLAGS="-D warnings" cargo doc -p laravel-tenantkit --no-deps --all-features` (same as `make doc`).
+- Stress one test binary: `cargo nextest run -p laravel-tenantkit --all-features -E 'binary(registry)' --stress-count 20`.
 - Format: `make fmt`. Bare `cargo fmt` does not reach the modules declared inside the `cfg_db!` macro, so the Makefile also runs `rustfmt --edition 2024` on every source file.
 
 ## Workflow

@@ -40,7 +40,7 @@
 //! ```toml
 //! [dependencies]
 //! laravel-rust = { version = "0.2", features = ["database-sqlite"] }
-//! tenantkit = { version = "0.1", features = ["sqlite"] }
+//! laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 //! ```
 //!
 //! ```env

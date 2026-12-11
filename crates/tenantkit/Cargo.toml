@@ -1,15 +1,19 @@
 [package]
-name = "tenantkit"
+name = "laravel-tenantkit"
 description = "Database-per-tenant multi-tenancy for Laravel Rust applications: tenant identification by host, explicit tenant scope, provisioning and tenant migrations. Early release: PostgreSQL and SQLite only."
 readme = "README.md"
 keywords = ["laravel", "multi-tenancy", "tenant", "saas", "database"]
 categories = ["web-programming", "database"]
-documentation = "https://docs.rs/tenantkit"
+documentation = "https://docs.rs/laravel-tenantkit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+# Published as `laravel-tenantkit`, imported as `tenantkit` (as `laravel-rust` is imported as `laravel`).
+[lib]
+name = "tenantkit"
 
 [package.metadata.docs.rs]
 all-features = true

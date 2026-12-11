@@ -1,6 +1,6 @@
 //! # tenantkit-testing
 //!
-//! Public conformance test kit for [`tenantkit`](https://docs.rs/tenantkit).
+//! Public conformance test kit for [`tenantkit`](https://docs.rs/laravel-tenantkit).
 //! It will hold fixtures and isolation assertions that application authors
 //! can run against their own tenancy setup.
 //!
