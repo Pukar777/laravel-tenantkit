@@ -181,7 +181,7 @@ impl TemplateTargets {
             )?,
             Driver::MySql | Driver::MariaDb => {
                 return Err(TenancyError::Unsupported(
-                    "MySQL and MariaDB provisioning arrives in M2".to_owned(),
+                    "MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite".to_owned(),
                 ));
             }
         };
@@ -201,7 +201,7 @@ impl TemplateTargets {
 fn postgres_kind(source: &Source, central: Option<&Source>) -> Result<Kind, TenancyError> {
     let Source::Url(url) = source else {
         return Err(TenancyError::Config(
-            "the template connection must be configured with a URL".to_owned(),
+            "the template connection must be configured with a URL (for example DATABASE_URL); see quickstart.md, step 4".to_owned(),
         ));
     };
     // Fail at construction, not at the first request, when the URL cannot serve as a template.
@@ -257,7 +257,7 @@ fn sqlite_kind(
     _directory: &Path,
 ) -> Result<Kind, TenancyError> {
     Err(TenancyError::Unsupported(
-        "SQLite support is not compiled in".to_owned(),
+        "SQLite support is not compiled in; enable the tenantkit `sqlite` feature".to_owned(),
     ))
 }
 
@@ -444,7 +444,7 @@ impl TargetResolver for TemplateTargets {
 /// The refusal for a tenant that would reach the template's or the central database. The text
 /// names no database, file or URL.
 fn central_collision() -> TenancyError {
-    TenancyError::Registry("the tenant resolves to the central database".to_owned())
+    TenancyError::Registry("the tenant resolves to the central database; use a different tenant id (see configuration.md, TENANCY_TEMPLATE_CONNECTION)".to_owned())
 }
 
 fn postgres_target(

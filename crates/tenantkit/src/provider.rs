@@ -179,7 +179,9 @@ async fn template_connection(
     let name = template_name(app.config())?;
     // The framework's error is not echoed: it may describe the connection's configuration.
     let template = manager.connection(&name).map_err(|_| {
-        TenancyError::Config(format!("the template connection `{name}` is not available"))
+        TenancyError::Config(format!(
+            "the template connection `{name}` is not available; set TENANCY_TEMPLATE_CONNECTION to a defined connection or leave it unset"
+        ))
     })?;
     Ok((manager, template))
 }
@@ -195,7 +197,7 @@ fn separate_central(
     }
     let connection = manager.connection(&central).map_err(|_| {
         TenancyError::Config(format!(
-            "the central connection `{central}` is not available"
+            "the central connection `{central}` is not available; set DB_CONNECTION or TENANCY_CENTRAL_CONNECTION to a defined connection"
         ))
     })?;
     Ok(Some(connection))
@@ -270,7 +272,7 @@ async fn build_provisioner(app: &Container) -> Result<Arc<dyn Provisioner>, Tena
         other => {
             let _ = manager;
             Err(TenancyError::Unsupported(format!(
-                "tenant provisioning is not supported on {other} in M1"
+                "tenant provisioning is not supported on {other} in this build of tenantkit 0.1; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
             )))
         }
     }
@@ -295,7 +297,7 @@ async fn build_lock(app: &Container) -> Result<Arc<dyn MigrationLock>, TenancyEr
         other => {
             let _ = manager;
             Err(TenancyError::Unsupported(format!(
-                "tenant migration locks are not supported on {other} in M1"
+                "tenant migration locks are not supported on {other} in this build of tenantkit 0.1; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
             )))
         }
     }
@@ -364,7 +366,7 @@ fn host_policy(tenancy: &TenancyConfig) -> Result<HostPolicy, TenancyError> {
     for (index, entry) in tenancy.central_domains.iter().enumerate() {
         let domain = DomainName::parse(entry).map_err(|_| {
             TenancyError::Config(format!(
-                "TENANCY_CENTRAL_DOMAINS entry {} is not a valid domain name",
+                "TENANCY_CENTRAL_DOMAINS entry {} is not a valid domain name; use bare host names without port, scheme or wildcard",
                 index + 1
             ))
         })?;

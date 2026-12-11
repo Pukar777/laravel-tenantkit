@@ -88,7 +88,7 @@ pub(crate) fn require_confirmation(
         Ok(())
     } else {
         Err(TenancyError::Provisioning(
-            "confirmation does not match".to_owned(),
+            "confirmation does not match; pass DropConfirmation::for_tenant for the tenant being destroyed".to_owned(),
         ))
     }
 }
@@ -277,7 +277,7 @@ impl Provisioning {
     ) -> Result<(), TenancyError> {
         if !self.allow_destructive {
             return Err(TenancyError::Provisioning(
-                "destructive operations are disabled".to_owned(),
+                "destructive operations are disabled; an operator enables them for a one-off task (see limits-and-operations.md, \"Provisioning\")".to_owned(),
             ));
         }
         require_confirmation(confirm, &tenant.id)?;

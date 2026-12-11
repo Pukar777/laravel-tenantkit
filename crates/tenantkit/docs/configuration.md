@@ -128,10 +128,10 @@ Reasons you can see in `TemplateConnectionUnusable`:
 | Reason | Fix |
 |---|---|
 | `a PostgreSQL template must be configured with a URL, see the quickstart` | Configure the connection with `DATABASE_URL` (or `ConnectionConfig::new(url)`), not with typed `PgConnectOptions`. |
-| `MySQL and MariaDB are not supported in M1` | Use PostgreSQL or SQLite. MySQL and MariaDB are not provisioned in 0.1. |
+| `MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite` | Use PostgreSQL or SQLite. MySQL and MariaDB are not provisioned in 0.1. |
 | `the connection is not defined or its driver is not compiled in` | `TENANCY_TEMPLATE_CONNECTION` names a connection that does not exist, or the tenantkit feature for its driver is off. |
-| `connection registry error: the tenant directory must not contain the template or central database file` | The SQLite central or template file sits inside `TENANCY_SQLITE_DIRECTORY`. Move one of them. |
-| `connection registry error: the tenant directory could not be prepared` | Boot could not create or resolve the tenant directory. Check the path and its permissions. |
+| `connection registry error: the tenant directory must not contain the template or central database file; move TENANCY_SQLITE_DIRECTORY or the SQLite database file` | The SQLite central or template file sits inside `TENANCY_SQLITE_DIRECTORY`. Move one of them. |
+| `connection registry error: the tenant directory could not be prepared; check TENANCY_SQLITE_DIRECTORY and the directory's permissions` | Boot could not create or resolve the tenant directory. Check the path and its permissions. |
 | `configuration error: ...the template connection URL is not valid`, `...must use the postgres or postgresql scheme`, `...must have the form postgres://host/database` | Fix the PostgreSQL URL. |
 
 ## Boot warnings

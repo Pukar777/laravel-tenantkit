@@ -114,7 +114,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn unusable_directory() -> TenancyError {
-    TenancyError::Registry("the tenant directory could not be prepared".to_owned())
+    TenancyError::Registry("the tenant directory could not be prepared; check TENANCY_SQLITE_DIRECTORY and the directory's permissions".to_owned())
 }
 
 /// Creates the tenant directory, resolves it, and refuses a layout in which a tenant could be
@@ -141,7 +141,7 @@ pub(crate) fn prepare(
         };
         if file_directories(&file)?.contains(&directory) {
             return Err(TenancyError::Registry(
-                "the tenant directory must not contain the template or central database file"
+                "the tenant directory must not contain the template or central database file; move TENANCY_SQLITE_DIRECTORY or the SQLite database file"
                     .to_owned(),
             ));
         }

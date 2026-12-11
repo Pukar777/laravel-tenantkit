@@ -149,6 +149,26 @@ async fn tenants_create_twice_reports_already_exists_and_fails(app: Application)
 }
 
 #[laravel::test(app = create)]
+async fn tenants_create_on_a_stuck_provisioning_tenant_points_to_the_recovery_guide(
+    app: Application,
+) {
+    migrated(&app).await;
+    seed_tenant("acme", TenantStatus::Provisioning, &["a.example.test"]).await;
+
+    let result = app
+        .command("tenants:create acme --domain a.example.test")
+        .await;
+
+    result
+        .assert_failed()
+        .assert_error_output_contains("conflicting concurrent change")
+        .assert_error_output_contains("limits-and-operations.md")
+        .assert_error_output_contains("Provisioning");
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Provisioning));
+    assert_no_connection_detail(&everything(&result));
+}
+
+#[laravel::test(app = create)]
 async fn tenants_create_rejects_a_taken_domain(app: Application) {
     migrated(&app).await;
     app.command("tenants:create acme --domain shop.example.test")

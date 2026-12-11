@@ -219,7 +219,9 @@ fn check_template(inputs: &BootInputs<'_>) -> Result<(), BootCheckError> {
         Driver::Postgres if !inputs.template_is_url => {
             "a PostgreSQL template must be configured with a URL, see the quickstart"
         }
-        Driver::MySql | Driver::MariaDb => "MySQL and MariaDB are not supported in M1",
+        Driver::MySql | Driver::MariaDb => {
+            "MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite"
+        }
         Driver::Postgres | Driver::Sqlite => return Ok(()),
     };
     let database = &inputs.config.database.default;

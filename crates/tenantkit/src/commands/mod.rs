@@ -23,13 +23,20 @@ use crate::error::TenancyError;
 const FAILED: u8 = 1;
 
 /// Reports a failed command. An outcome the operator caused (a taken id or domain, an unknown or
-/// unavailable tenant) is one line on stderr and exit status 1. Any other error is returned, so
+/// unavailable tenant) is reported on stderr (one line, plus a pointer to the recovery guide for
+/// `Conflict`) and exit status 1. Any other error is returned, so
 /// the framework prints it, reports it and exits with status 1.
 pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Result<u8> {
     match error {
+        TenancyError::Conflict => {
+            console.error(error.to_string());
+            console.error(
+                "if no create is running for this tenant, see limits-and-operations.md, \"Provisioning\" (a crash can leave a tenant in `provisioning`)",
+            );
+            Ok(FAILED)
+        }
         TenancyError::AlreadyExists
         | TenancyError::DomainTaken
-        | TenancyError::Conflict
         | TenancyError::TenantNotFound
         | TenancyError::InvalidDomain { .. }
         | TenancyError::InvalidTenantId { .. } => {

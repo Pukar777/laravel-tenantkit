@@ -117,7 +117,7 @@ impl SqlTenantRepository {
         // The framework's error is not echoed: it may describe the connection's configuration.
         db::connection(&self.central).map_err(|_| {
             TenancyError::Database(format!(
-                "the central connection `{}` is not available",
+                "the central connection `{}` is not available; set DB_CONNECTION or TENANCY_CENTRAL_CONNECTION to a defined connection",
                 self.central
             ))
         })
