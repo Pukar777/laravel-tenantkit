@@ -77,6 +77,7 @@ Sizes are rough for one developer working with AI agents: **S** ≈ 1 week, **M*
 **Exit:** SEC-04, SEC-05 and SEC-11 pass, including a concurrency stress test (1,000 parallel requests across 50 tenants with zero mismatches). The testbed matrix is green for pg and sqlite.
 
 ### M2, v0.2: Full identification, MySQL/MariaDB, lifecycle (M)
+- First, port to laravel-rust 0.3 (released 2026-12-08; ADR-0001 amendment of 2026-12-11). tenantkit 0.2 requires `>=0.3, <0.4`. The step list is in [M2-plan.md](tasks/M2-plan.md).
 - Path and Header resolvers, the chain with priorities and conflict detection, the `Authorizer` gate, central domains, `tenant_only`/`central_only` middleware, and a lookup cache with invalidation ([ADR-0006](../adr/0006-tenant-identification.md)).
 - The MySQL and MariaDB provisioners, and optional per-tenant DB users.
 - A provisioning state machine with idempotent steps that are safe to retry. Events: `TenantCreated`, `TenantProvisioned`, `TenantSuspended`, `TenantDeleted`, and others.

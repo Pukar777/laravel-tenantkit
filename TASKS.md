@@ -46,5 +46,19 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 - [x] ADRs 0001–0008 accepted; 0002–0007 revised from the spike findings. PROJECT.md §9 updated to the scoped `run`/`central`/`spawn` API.
 - [ ] File upstream requests with laravel/rust-framework: re-export `Migrator`, a public pool checkout hook, global job middleware or a dispatch-time hook that runs in the dispatching task, public `Migrations::by_name` (needs owner approval before posting)
 
-## M1–M7
+## M2 (v0.2): see [docs/plan/tasks/M2-plan.md](docs/plan/tasks/M2-plan.md)
+
+- [ ] M2-01 Port to laravel-rust 0.3
+- [ ] M2-02 Testbed on laravel-rust 0.3
+- [ ] M2-03 Registry generation and fingerprint hardening
+- [ ] M2-04 Provisioning state machine, orphan refusal, events
+- [ ] M2-05 MySQL and MariaDB provisioners, per-tenant users
+- [ ] M2-06 Suspend, activate, delete, the status gate (SEC-10)
+- [ ] M2-07 Path and Header resolvers, Authorizer (SEC-09)
+- [ ] M2-08 tenant_only / central_only, lookup cache
+- [ ] M2-09 Custom domains: domain_gate and trust_hosts
+- [ ] M2-10 Testbed M2: engine matrix, SEC-09, SEC-10, failure injection
+- [ ] M2-11 Docs, changelog, skill, v0.2.0 readiness
+
+## M3–M7
 See [development plan §3](docs/plan/development-plan.md#3-milestones-track-a--t-together).

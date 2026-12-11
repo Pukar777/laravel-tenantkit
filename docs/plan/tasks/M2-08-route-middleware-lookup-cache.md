@@ -1,0 +1,44 @@
+# M2-08: `tenant_only` / `central_only` route middleware and the lookup cache
+
+Milestone: M2. Executor: **Sonnet high**. Reviewer: **Opus**. Security-critical: **yes** (resolvers; a stale cache entry could route a request to the wrong tenant).
+Repo: `/home/pukar777/projects/laravel-tenancy`. **Do not commit.**
+Depends on: M2-04 and M2-07 (committed). **This brief is a draft: the planner refines it before execution.** The planner cites the 0.3 cache API (`REG/laravel-rust-cache-0.3.0`) and route middleware registration.
+
+## Goal
+1. **Route middleware.**
+   - `tenant_only` returns 404 unless a tenant scope is active.
+   - `central_only` returns 404 unless the request is central (`tenancy::is_central()`).
+   - Both are pure checks of the task-local: they never resolve anything themselves.
+   - A route with neither keeps today's behaviour, which the docs state.
+2. **Lookup cache (D11).**
+   - The repository is wrapped with `CachedTenantRepository`, which caches `find` and `find_by_domain` in the **central** cache store under `tenantkit:lookup:<kind>:<value>`, with a TTL (config key and default set by the planner).
+   - Negative results are cached for at most a short TTL.
+   - Every repository write deletes the affected keys **after** its commit: a status change, a domain add or remove, or a delete.
+   - Lifecycle (M2-06) and provisioning (M2-04) go through it.
+   - A cache read or write error falls back to the repository and logs a warning. A cache **delete** error after a write is logged as an error, and the write still succeeds. This is documented as a bounded staleness of at most one TTL.
+   - The cached value is the tenant row with its status, so a cached `ready` entry for a tenant that is now suspended can live only until the invalidation or the TTL. The status gate always runs on the cached row; the planner states the exact staleness bound.
+3. **Boot check:** the lookup cache store must be a central store, never a tenant-scoped store (ADR-0007).
+
+## Files in scope
+`src/middleware.rs` (or `src/route_middleware.rs`), `src/repository/cached.rs` (new), `src/provider.rs`, `src/boot.rs`, `src/config.rs`, `tests/route_middleware.rs` (new), `tests/lookup_cache.rs` (new).
+
+## Tests to write FIRST (names are the contract)
+- `tenant_only_is_404_on_a_central_request`.
+- `central_only_is_404_inside_a_tenant`.
+- `route_middleware_never_resolves_a_tenant_itself`.
+- `a_cached_lookup_is_served_without_a_repository_call`.
+- `suspend_invalidates_the_cached_lookup_before_returning`.
+- `domain_removal_invalidates_the_domain_key`.
+- `a_cache_error_falls_back_to_the_repository_not_to_not_found`.
+- `negative_entries_expire_quickly`.
+- `a_tenant_scoped_cache_store_is_refused_at_boot`.
+- `concurrent_suspend_and_requests_never_serve_after_invalidation`.
+
+## Acceptance
+The same gates as M2-04. Stress: `-E 'binary(lookup_cache)' --stress-count 20`.
+
+## SEC
+SEC-09 (route split), SEC-10 (no stale `ready`), INV-1.
+
+## Out of scope
+The domain gate (M2-09), the tenant cache store for apps (M4), commits.

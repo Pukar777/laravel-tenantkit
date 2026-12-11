@@ -6,7 +6,7 @@ ADRs 0001–0008 were accepted on 2026-12-08 after the M0 spikes ([spike-results
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-target-laravel-rust-0-2.md) | Target laravel-rust 0.2.x and ship as a ServiceProvider crate | Accepted |
+| [0001](0001-target-laravel-rust-0-2.md) | Target laravel-rust 0.2.x and ship as a ServiceProvider crate (amended 2026-12-11: 0.3) | Accepted |
 | [0002](0002-tenant-context-via-laravel-context.md) | Tenant context is a tenantkit task-local, carried into jobs by `laravel::context` | Accepted |
 | [0003](0003-future-wrapping-bootstrappers.md) | Bootstrappers wrap futures instead of bootstrap/revert | Accepted |
 | [0004](0004-shared-database-enforcement.md) | Shared-database isolation: PostgreSQL RLS first, application guard as a weaker tier | Accepted |
