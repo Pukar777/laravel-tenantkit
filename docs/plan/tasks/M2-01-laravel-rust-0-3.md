@@ -1,4 +1,6 @@
-# M2-01: Port tenantkit to laravel-rust 0.3
+# M2-01: Port tenantkit to laravel-rust 0.5
+
+> **Retargeted 2026-12-23: the target is laravel-rust 0.5.0 (`>=0.5, <0.6`), not 0.3.0.** Everything below that says 0.3 means 0.5, and every 0.3.0 `file:line` must be checked again in `REG/laravel-rust-*-0.5.0/` (most items moved only in line number). The 0.4 and 0.5 sections of `REG/laravel-rust-0.5.0/docs/upgrade.md` apply too. See the item 8 section at the end. The file keeps its name so links stay valid.
 
 Milestone: M2. Executor: **Sonnet high**. Reviewer: **Opus**. Security-critical: **yes**. The port rewrites the registry's target derivation (it refuses a tenant target that reaches the central or template database, SEC-11), the boot checks (INV-3) and the error paths that `util::scrub` protects.
 Repo: `/home/pukar777/projects/laravel-tenancy` (branch `main`, **do not commit**; the orchestrator commits after a PASS).
@@ -219,3 +221,41 @@ The orchestrator re-checked the two claims that change the brief:
 ### Risks to watch
 - 0.3's SQLite driver uses one worker thread per connection and WAL. Re-run the `registry` and `identification` stress runs, and report any flake.
 - Do not add anything beyond O1-O7.
+
+---
+
+## Retarget to 0.5 (orchestrator, 2026-12-23)
+
+**This section is binding where it differs from the sections above.**
+
+### What changes
+- **Dependency range:** `>=0.5, <0.6`. Docs and snippets say `laravel-rust = "0.5"`.
+- **Facts re-checked by the orchestrator in 0.5.0:**
+  - `MigrationsInternals`: `laravel-rust-database-0.5.0/src/db/migrations.rs:139`.
+  - `PostgresOptions.database` and `.username` are public: `laravel-rust-core-0.5.0/src/config/database.rs:663,667`.
+  - `SqliteOptions.filename` and `.in_memory`: `:1066,1068`.
+  - `Env: FromIterator`: `config/env.rs:273`.
+  - `DatabaseError`: `db/driver/error.rs:11`.
+  - `parse_sqlite_url` (`db/driver/options.rs:403`) is byte-identical to 0.3, so rules R1-R7 stand.
+- **PostgreSQL TLS:** `parse_postgres_url` (`:287`) adds `sslrootcert=system`. The fingerprint must cover it; that is M2-03's job.
+- **MySQL TLS:** `DriverOptions::resolve` (`:60`) adds a TLS requirement for MySQL `enable_cleartext_plugin`.
+- **0.4 and 0.5 breaking changes:** none touches tenantkit's code (orchestrator grep). The executor confirms with its own grep.
+
+### Item 8: retry after a lost connection (0.5)
+- **What 0.5 does:** a query outside a transaction that fails with a lost connection is run once more after `connection.disconnect()`, writes included (`db/query.rs:1131-1140`). `Connection::begin` retries the same way (`db/connection.rs:207-216`).
+- **Why it stays on the tenant:**
+  - The retry uses the same `Connection` handle.
+  - That handle owns its `Arc<Entry>` (`connection.rs:25-28`).
+  - `disconnect` rebuilds pools from that entry's own configuration (`connection.rs:299-301`).
+  - So a retry cannot reach the default or central connection, or another tenant.
+- **Edge case:** `forget` is `DatabaseManager::disconnect` plus `remove_connection` (`db.rs:430-468`). A handle that was in flight before `forget` keeps the old `Entry`. If it then hits a lost connection, it reopens pools to **the same tenant's old target**.
+
+### Work for this step
+1. Verify or correct the reading above, with citations.
+2. Add `a_lost_connection_retry_stays_on_the_tenant_connection` to `tests/registry.rs` if a lost connection can be simulated honestly. If it cannot, give the reason; no fake test.
+3. Document the double-write risk in `limits-and-operations.md`:
+   - which tenantkit writes run outside a transaction, and whether each one is idempotent;
+   - the unique-index advice for apps.
+   
+   Report any write that is not idempotent; do not fix it here.
+4. Leave `forget` unchanged here. Fencing old handles (for example with `Connection::close`, `connection.rs:303-309`, which fails every handle until a reconnect) is added to M2-03.

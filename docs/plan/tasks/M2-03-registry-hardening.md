@@ -42,3 +42,10 @@ SEC-11 ("credentials are rotated" now with a real generation).
 
 ## Out of scope
 A hard cap with a wait queue (Q3 in `M2-plan.md`), per-tenant users (M2-05), commits.
+
+## Added 2026-12-23 (laravel-rust 0.5)
+- **Fence old handles after `forget`.**
+  - 0.5 retries a query after a lost connection on the same handle (`laravel-rust-database-0.5.0/src/db/query.rs:1131-1140`). That handle keeps its `Arc<Entry>`, so after `forget` an in-flight handle can reopen pools to the tenant's **old** target.
+  - `forget` must make old handles fail, not reconnect. Candidate: `Connection::close` (`db/connection.rs:303-309`). The planner checks whether a closed-pool error counts as `is_lost_connection` (`db/driver/error.rs:171-183`); if it does, the retry would undo the fence.
+  - Test: `an_in_flight_handle_after_forget_never_reconnects_to_the_old_target`.
+- **Fingerprint:** it also covers `sslrootcert=system` (`db/driver/options.rs:287`) and the MySQL `enable_cleartext_plugin`.

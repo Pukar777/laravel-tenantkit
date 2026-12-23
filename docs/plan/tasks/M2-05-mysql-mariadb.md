@@ -44,3 +44,6 @@ SEC-11 (real credential rotation), INV-1.
 
 ## Out of scope
 The testbed (M2-10), MariaDB-only features, commits.
+
+## Added 2026-12-23 (laravel-rust 0.5)
+0.5 adds a framework `PasswordProvider` hook (`laravel-rust-core-0.5.0/src/config/database.rs`, `PasswordRequest` near line 520). The planner evaluates it first for per-tenant passwords (Q1), before any tenantkit-specific mechanism. MySQL `enable_cleartext_plugin` requires TLS in 0.5 (`laravel-rust-database-0.5.0/src/db/driver/options.rs:60`).

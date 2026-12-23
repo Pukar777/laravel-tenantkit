@@ -3,11 +3,11 @@
 Author: Orchestrator. Date: 2026-12-11. Status: DRAFT. Steps M2-01 and M2-02 are approved to run; each later brief is refined by the planner (Sonnet high) and reviewed by the orchestrator before its executor starts.
 Inputs: `docs/plan/development-plan.md` §3 (M2), ADR-0001, ADR-0005, ADR-0006, ADR-0007, `docs/spec/security-scenarios.md`, `M1-plan.md` (R1-R10 stay in force unless a row below replaces one), and the framework source.
 
-`REG` = `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`. From M2-01 on, every `file:line` cites `REG/laravel-rust-*-0.3.0/`, not 0.2.0.
+`REG` = `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`. From M2-01 on, every `file:line` cites `REG/laravel-rust-*-0.5.0/`. Line numbers taken from 0.3.0 before the retarget must be checked again.
 
 ## 0. What M2 delivers
 
-1. tenantkit on **laravel-rust 0.3** (`>=0.3, <0.4`), the version current at the start of M2.
+1. tenantkit on **laravel-rust 0.5** (`>=0.5, <0.6`), the newest release when M2-01 ran (retargeted from 0.3 on 2026-12-23).
 2. `Path` and `Header` resolvers, which are untrusted and pass through an `Authorizer` gate. The resolver chain gets explicit priorities. The `tenant_only` and `central_only` route middleware enforce the central/tenant split. A lookup cache in the central cache store is invalidated on every tenant or domain change (ADR-0006).
 3. Custom domains in production: the provider installs `trust_hosts(["*"])` and **prepends** `domain_gate`, and a boot check proves the gate is first (ADR-0006, host gate).
 4. MySQL and MariaDB provisioners, and optional per-tenant database users.
@@ -22,7 +22,7 @@ Inputs: `docs/plan/development-plan.md` §3 (M2), ADR-0001, ADR-0005, ADR-0006, 
 
 | # | Decision |
 |---|---|
-| D1 | **Upgrade to laravel-rust 0.3.0 first** (owner request, 2026-12-11). 0.3.0 was released 2026-12-08. It replaces `sqlx` with the framework's own driver layer and renames the database API (`AnyConnection` → `Connection`, and so on; `REG/laravel-rust-0.3.0/docs/upgrade.md`). tenantkit 0.2 requires `>=0.3, <0.4`. tenantkit 0.1.x stays the line for laravel-rust 0.2. The two framework versions cannot share one codebase without a fork of the database layer, so 0.2 support is not kept. ADR-0001 is amended by the orchestrator. |
+| D1 | **Upgrade to laravel-rust 0.5.0 first** (owner request, 2026-12-11; retargeted from 0.3.0 to 0.5.0 on 2026-12-23 after 0.4.0 (2026-12-16) and 0.5.0 (2026-12-22) shipped). 0.3.0 was released 2026-12-08. It replaces `sqlx` with the framework's own driver layer and renames the database API (`AnyConnection` → `Connection`, and so on; `REG/laravel-rust-0.3.0/docs/upgrade.md`). tenantkit 0.2 requires `>=0.5, <0.6`. The 0.4 and 0.5 breaking changes do not touch tenantkit's API surface. 0.5 retries a query once after a lost connection, writes included (`laravel-rust-database-0.5.0/src/db/query.rs:1131-1140`); M2-01 documents what that means for tenantkit, and M2-03 fences old handles after `forget`. tenantkit 0.1.x stays the line for laravel-rust 0.2. The two framework versions cannot share one codebase without a fork of the database layer, so 0.2 support is not kept. ADR-0001 is amended by the orchestrator. |
 | D2 | The port changes nothing visible to users except the framework version and the migration signature (`&mut Transaction<'_>`). **No boot check, target refusal or scrubbing rule may become weaker.** Where 0.3 no longer exposes something a check needs (for example the database name of a typed `PostgresOptions`), the check refuses the configuration with a named error. It never assumes the safe case. |
 | D3 | Untrusted resolvers (`Path`, `Header`) only run behind an `Authorizer`. Without one, `ResolverChain::try_new` keeps rejecting them, and in production boot refuses (SEC-09, INV-3). The authorizer runs **before** `tenancy::run`. A denial is 403, or 401 when the request is unauthenticated, and no tenant scope is entered. |
 | D4 | There is **one** status gate function, used by the identification middleware, the tenant commands and a new checked entry point for jobs and scheduled tasks (`tenancy::run_active`, the name is final in M2-06). Automatic tenant binding of queued jobs stays in M4 (ADR-0007). M2 makes SEC-10 hold for any job or task that enters its tenant through the checked entry point, and the docs say that `tenancy::run` does not check status (M1 R5 stays). |
@@ -38,8 +38,8 @@ Inputs: `docs/plan/development-plan.md` §3 (M2), ADR-0001, ADR-0005, ADR-0006, 
 
 | Step | Brief | Executor | Reviewer | Security-critical | Depends on |
 |---|---|---|---|---|---|
-| M2-01 | [Port to laravel-rust 0.3](M2-01-laravel-rust-0-3.md) | Sonnet high | **Opus** | yes (registry targets, boot checks, scrubbing) | — |
-| M2-02 | [Testbed on laravel-rust 0.3](M2-02-testbed-0-3.md) | Sonnet medium | Sonnet high | no | M2-01 |
+| M2-01 | [Port to laravel-rust 0.5](M2-01-laravel-rust-0-3.md) | Sonnet high | **Opus** | yes (registry targets, boot checks, scrubbing) | — |
+| M2-02 | [Testbed on laravel-rust 0.5](M2-02-testbed-0-3.md) | Sonnet medium | Sonnet high | no | M2-01 |
 | M2-03 | [Registry generation and fingerprint hardening](M2-03-registry-hardening.md) | Sonnet high | **Opus** | yes (connection registry, SEC-11) | M2-01 |
 | M2-04 | [Provisioning state machine, orphan refusal, events](M2-04-provisioning-state-machine.md) | Sonnet high | **Opus** | yes (a reused orphan serves stale data to a new tenant) | M2-01 |
 | M2-05 | [MySQL and MariaDB provisioners, per-tenant users](M2-05-mysql-mariadb.md) | Sonnet high | **Opus** | yes (credentials, registry targets) | M2-03, M2-04 |
@@ -64,6 +64,6 @@ M2-03, M2-04 and M2-07 can each run in parallel in their own worktree once M2-01
 
 ## 4. Open questions for the owner
 
-- **Q1 (D9):** where per-tenant database passwords come from: derived from the app key (proposed), stored encrypted in `tenants.data`, or supplied by the app through a trait.
+- **Q1 (D9):** where per-tenant database passwords come from: derived from the app key (proposed), stored encrypted in `tenants.data`, or supplied by the app through a trait. New input: 0.5 has a framework `PasswordProvider` hook (`laravel-rust-core-0.5.0/src/config/database.rs`, `PasswordRequest` near line 520), which the planner of M2-05 must evaluate first.
 - **Q2:** whether to publish a tenantkit 0.1.x note saying that 0.1 is for laravel-rust 0.2 only, or to let the 0.2.0 changelog say it.
 - **Q3 (carried):** a hard connection cap with a wait queue (the M1-07 review said "consider"). The default proposal is to keep the soft cap in M2, add a metric and a warning, and decide in M6 with the soak test.
