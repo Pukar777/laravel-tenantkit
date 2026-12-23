@@ -270,19 +270,15 @@ mod tests {
 
     #[test]
     fn reads_env_with_prefix_and_separator() {
-        let mut env = Env::default();
-        env.set(
-            [
-                ("TENANCY_CENTRAL_DOMAINS", "a.test,b.test"),
-                ("TENANCY_POOL_MAX_CONNECTIONS", "4"),
-                ("TENANCY_POOL_IDLE_TIMEOUT", "30"),
-                ("TENANCY_MAX_ACTIVE_POOLS", "7"),
-                ("TENANCY_ALLOW_DESTRUCTIVE", "true"),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect(),
-        );
+        let env: Env = [
+            ("TENANCY_CENTRAL_DOMAINS", "a.test,b.test"),
+            ("TENANCY_POOL_MAX_CONNECTIONS", "4"),
+            ("TENANCY_POOL_IDLE_TIMEOUT", "30"),
+            ("TENANCY_MAX_ACTIVE_POOLS", "7"),
+            ("TENANCY_ALLOW_DESTRUCTIVE", "true"),
+        ]
+        .into_iter()
+        .collect();
         let config = TenancyConfig::from_env(&env);
         assert_eq!(
             config.central_domains,

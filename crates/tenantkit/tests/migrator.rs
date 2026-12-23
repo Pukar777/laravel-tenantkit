@@ -289,7 +289,7 @@ async fn a_lock_released_by_a_cancelled_migration_can_be_taken_again(_app: Appli
     assert_eq!(lock.guard(&acme, work).await.unwrap(), 1);
 }
 
-async fn count_notes(connection: db::AnyConnection) -> laravel::Result<Option<i64>> {
+async fn count_notes(connection: db::Connection) -> laravel::Result<Option<i64>> {
     connection
         .query("SELECT COUNT(*) FROM notes")
         .scalar::<i64>()
@@ -299,7 +299,7 @@ async fn count_notes(connection: db::AnyConnection) -> laravel::Result<Option<i6
 /// Runs inside an open transaction on the central connection and asserts who joins it.
 async fn probe_ambient_transaction(
     harness: &Harness,
-    on_demand: &db::AnyConnection,
+    on_demand: &db::Connection,
 ) -> laravel::Result<()> {
     // Same name: joins the transaction and sees the uncommitted row.
     assert_eq!(count_notes(db::connection("sqlite")?).await?, Some(1));

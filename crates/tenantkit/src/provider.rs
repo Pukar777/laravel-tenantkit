@@ -20,7 +20,7 @@ use std::time::Duration;
 use laravel::config::database::Source;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
-use laravel::db::{AnyConnection, DatabaseManager, Driver, Migrations};
+use laravel::db::{Connection, DatabaseManager, Driver, Migrations};
 use laravel::foundation::ServiceProvider;
 
 use crate::boot::{BootInputs, BootWarning, run_boot_checks};
@@ -174,7 +174,7 @@ fn tenant_directory(config: &Config) -> Result<PathBuf, TenancyError> {
 /// The database manager and a handle to the template connection.
 async fn template_connection(
     app: &Container,
-) -> Result<(Arc<DatabaseManager>, AnyConnection), TenancyError> {
+) -> Result<(Arc<DatabaseManager>, Connection), TenancyError> {
     let manager = app.resolve::<DatabaseManager>().await?;
     let name = template_name(app.config())?;
     // The framework's error is not echoed: it may describe the connection's configuration.
@@ -190,7 +190,7 @@ async fn template_connection(
 fn separate_central(
     manager: &DatabaseManager,
     config: &Config,
-) -> Result<Option<AnyConnection>, TenancyError> {
+) -> Result<Option<Connection>, TenancyError> {
     let central = central_name(config)?;
     if central == template_name(config)? {
         return Ok(None);
@@ -232,8 +232,8 @@ fn sqlite_directory(targets: &TemplateTargets) -> Result<PathBuf, TenancyError> 
 #[cfg(feature = "postgres")]
 fn admin_handle(
     manager: &DatabaseManager,
-    template: &AnyConnection,
-) -> Result<AnyConnection, TenancyError> {
+    template: &Connection,
+) -> Result<Connection, TenancyError> {
     manager
         .connect(template.configuration().clone())
         .map_err(TenancyError::from)

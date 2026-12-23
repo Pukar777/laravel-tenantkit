@@ -59,7 +59,7 @@ In production, the framework's `TrustHosts` middleware answers `400 Bad Request`
 - Do **not** use `trust_hosts(["*"])` to make custom domains work. A wildcard there would leave host-header injection open if tenantkit's middleware is ever removed or its central domains are misconfigured, and tenantkit 0.1 has no per-domain verification gate. List each custom domain by name and add it when you onboard a tenant.
 - In the `local` and `testing` environments the framework does not check hosts.
 
-The `with_middleware` closure goes in your `configure()`, next to the provider. This form was compiled against `laravel-rust` 0.2.0 in the scratch application (the host names are examples):
+The `with_middleware` closure goes in your `configure()`, next to the provider. This form compiles against `laravel-rust` 0.5.0 (the host names are examples):
 
 ```rust,ignore
 Application::configure()
@@ -109,8 +109,8 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
   - A `deleted` id is never provisioned again: `create` refuses it. To reuse an id, an operator must delete its `domains` rows and then its `tenants` row by hand first.
   - A tenant being provisioned right now cannot be destroyed (`Conflict`).
 - A `Provisioning::create` request for domains that already belong to another tenant fails with `DomainTaken` before anything is created.
-- **Concurrent creates on a SQLite central database.** Cause of an earlier failure: SQLite has one write lock, and a writer that has just committed can take it again ahead of writers sleeping in the busy handler's backoff. With 8 concurrent creates, an unlucky create waited past sqlx's default busy timeout (5 s) and failed with `database is locked by another connection's write, and the busy timeout passed`. It was found by running the testbed's SEC-04 test ten times on SQLite (3 of 10 runs failed in its setup, which creates tenants 8 at a time). `SqlTenantRepository` now queues its own central access inside the process when the central database is SQLite: writes take an exclusive turn, first-come first-served, and every central read (lookups by id and by domain, which request identification uses, listings and domain reads) takes a shared turn, because in the default rollback-journal mode a run of commits can starve reads as well. The queue is one per central connection name for the whole process, shared by every repository over that name. A test creates 50 tenants concurrently (`fifty_concurrent_creates_on_a_sqlite_central_database_all_succeed`; it failed 11 of 20 runs before the change). What is outside the queue still depends on SQLite's own busy handling: your application's other queries on the same file (sessions, cache, jobs), any other process, and a second connection name pointing at the same file. For that case:
-  - Use WAL and a generous `busy_timeout` (milliseconds) in the central URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&journal_mode=wal&busy_timeout=30000`. WAL lets readers and the writer run side by side and shortens commits. `laravel-rust-database` 0.2.0 accepts `journal_mode`, `synchronous` and `busy_timeout` in a SQLite URL. Without it the default is sqlx's 5 seconds.
+- **Concurrent creates on a SQLite central database.** Cause of an earlier failure: SQLite has one write lock, and a writer that has just committed can take it again ahead of writers sleeping in the busy handler's backoff. With 8 concurrent creates, an unlucky create waited past the default busy timeout (5 s) and failed with `database is locked by another connection's write, and the busy timeout passed`. It was found by running the testbed's SEC-04 test ten times on SQLite (3 of 10 runs failed in its setup, which creates tenants 8 at a time). `SqlTenantRepository` now queues its own central access inside the process when the central database is SQLite: writes take an exclusive turn, first-come first-served, and every central read (lookups by id and by domain, which request identification uses, listings and domain reads) takes a shared turn, because in a rollback-journal mode a run of commits can starve reads as well. The queue is one per central connection name for the whole process, shared by every repository over that name. A test creates 50 tenants concurrently (`fifty_concurrent_creates_on_a_sqlite_central_database_all_succeed`; it failed 11 of 20 runs before the change). What is outside the queue still depends on SQLite's own busy handling: your application's other queries on the same file (sessions, cache, jobs), any other process, and a second connection name pointing at the same file. For that case:
+  - Use WAL and a generous `busy_timeout` (milliseconds) in the central URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&journal_mode=wal&busy_timeout=30000`. WAL lets readers and the writer run side by side and shortens commits. The framework accepts `journal_mode`, `synchronous` and `busy_timeout` in a SQLite URL. Without them it opens a writable database file in WAL mode with a busy timeout of 5 seconds.
   - With several application processes sharing one central SQLite file, create tenants from one process, or use PostgreSQL.
   - Do not treat `synchronous=normal` as a fix: on its own it did not remove the failure.
   - On SQLite, do not call the repository (or anything that identifies a tenant, such as a request through `identify_tenant`) inside a central transaction of your own. Your transaction can hold SQLite's write lock while it waits for the queue's turn, and the writer holding that turn can be waiting on your lock. It resolves only when `busy_timeout` expires.
@@ -132,6 +132,15 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 - If the number of active tenants is larger than the cap, requests still succeed. Pools are closed and reopened as traffic moves between tenants, and each reopen costs a reconnect. Set `TENANCY_EXPECTED_ACTIVE_TENANTS` to get a boot warning (`CapacityBelowExpected`) when the cap is below your expected number.
 - tenantkit does not read the database server's `max_connections`. You tell it with `TENANCY_SERVER_MAX_CONNECTIONS`. If you set it too high, the server runs out of connections under load.
 - A connection's tenant is checked against a fingerprint of its target, so a pool is never reused for a different database. A tenant that resolves to the central database is refused.
+- `laravel-rust` 0.5 does not read the `PG*` environment variables (`PGUSER`, `PGDATABASE` and so on) to connect, so put the user and the database in the URL. A URL without a user connects as `postgres`.
+
+### How tenant SQLite files are opened
+
+tenantkit gives the framework only the path of a tenant's SQLite file (`SqliteOptions::new().filename(..).create_if_missing(false)`) and leaves `journal_mode` and `synchronous` unset (`laravel-rust-core` 0.5.0, `config/database.rs` lines 1105-1106). The framework therefore opens the writable file in WAL mode (`laravel-rust-database` 0.5.0, `db/driver/sqlite.rs` lines 437-439) with `synchronous=NORMAL` (line 446). A power loss or an operating system crash (not a crash of your application) can then lose a tenant's last commits. Tenant files cannot override this in this version. The central connection can: put `synchronous=full` in its SQLite URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&synchronous=full` (the framework reads the parameter in `db/driver/options.rs`, `parse_sqlite_url`).
+
+### A lost connection is retried once
+
+When a connection drops during a query outside a transaction, `laravel-rust` 0.5 reconnects and runs the query once more, writes included. The retry uses the same connection handle, so it reaches the same database, never another tenant's or the central one. Your tenant writes outside a transaction can then be applied twice: protect a write that must not repeat with a unique index, as the framework's upgrade guide says. The same holds for a tenant migration that takes `&Connection`. tenantkit's own writes are not applied twice: tenant and domain rows are inserted in transactions, which are not retried; creating a PostgreSQL database that already exists counts as done; and a drop uses `IF EXISTS`. A status change also runs in a central transaction and is not retried: a lost connection returns an error. If the connection dropped during the commit, the change may have been applied: check with `tenants:list`, and repair a tenant left in `provisioning` as described under "Provisioning". This section is a reading of the framework's and tenantkit's code: SQLite cannot report a lost connection, so no test loses one. A test does check that a status change is made in a transaction.
 
 ## Database-backed services that you must pin yourself
 
@@ -146,12 +155,12 @@ The same goes for any framework component or package you add that stores data th
 
 ## Upstream coupling
 
-tenantkit depends on `laravel-rust` and `laravel-rust-database` at `>=0.2, <0.3`. It relies on a few upstream details that the framework does not promise as public API:
+tenantkit depends on `laravel-rust` and `laravel-rust-database` at `>=0.5, <0.6`. It relies on a few upstream details that the framework does not promise as public API:
 
 - `Migrator` (from `laravel-rust-database`'s `db::migrations`), to run the tenant set on a tenant's connection, and the `identifier` module, to quote database names.
-- `Migrations::by_name`, which is `#[doc(hidden)]`, to refuse a tenant set that was also registered on the application.
+- `MigrationsInternals::by_name`, a framework-only trait that `laravel-rust` does not re-export, to refuse a tenant set that was also registered on the application.
 
-If a later 0.2.x release changes one of them, tenantkit may stop compiling or its boot check may stop working. Pin your `laravel-rust` version and upgrade it together with tenantkit. A tenantkit release will state which `laravel-rust` versions it was tested with.
+If a later 0.5.x release changes one of them, tenantkit may stop compiling or its boot check may stop working. Pin your `laravel-rust` version and upgrade it together with tenantkit. A tenantkit release will state which `laravel-rust` versions it was tested with.
 
 The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
 

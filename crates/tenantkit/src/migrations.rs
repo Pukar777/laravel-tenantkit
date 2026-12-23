@@ -14,6 +14,10 @@ pub fn central_migrations() -> laravel::db::Migrations {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use laravel_database::db::migrations::MigrationsInternals as _;
+
     use super::central_migrations;
 
     const TENANTS: &str = "2026_12_08_000001_tenantkit_create_tenants_table";
@@ -26,6 +30,20 @@ mod tests {
         let names: Vec<&str> = migrations.by_name().keys().copied().collect();
 
         assert_eq!(names, [TENANTS, DOMAINS]);
+    }
+
+    #[test]
+    fn central_migrations_are_named_and_take_a_transaction() {
+        let migrations = central_migrations();
+        let by_name = migrations.by_name();
+
+        for name in [TENANTS, DOMAINS] {
+            let migration = by_name.get(name).expect("registered by name");
+            // The step is private; the derived `Debug` names its variant
+            // (laravel-rust-database 0.5.0, `db/migrations.rs`, `Migration` and `Step`).
+            let shown = format!("{migration:?}");
+            assert!(shown.contains("step: Transaction("), "{shown}");
+        }
     }
 
     #[test]

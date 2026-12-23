@@ -7,6 +7,7 @@ use laravel::config::cache::{DatabaseStore, StoreConfig};
 use laravel::config::queue::ConnectionConfig as QueueConnection;
 use laravel::config::session::Driver as SessionDriver;
 use laravel::db::{Driver, Migrations};
+use laravel_database::db::migrations::MigrationsInternals as _;
 
 use crate::config::TenancyConfig;
 use crate::error::BootCheckError;

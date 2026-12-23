@@ -48,8 +48,8 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 
 ## M2 (v0.2): see [docs/plan/tasks/M2-plan.md](docs/plan/tasks/M2-plan.md)
 
-- [ ] M2-01 Port to laravel-rust 0.3
-- [ ] M2-02 Testbed on laravel-rust 0.3
+- [x] M2-01 Port to laravel-rust 0.5
+- [ ] M2-02 Testbed on laravel-rust 0.5
 - [ ] M2-03 Registry generation and fingerprint hardening
 - [ ] M2-04 Provisioning state machine, orphan refusal, events
 - [ ] M2-05 MySQL and MariaDB provisioners, per-tenant users

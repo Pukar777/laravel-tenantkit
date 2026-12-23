@@ -72,8 +72,8 @@ pub(crate) fn is_on_demand(name: &str) -> bool {
 /// [`TenancyError::Config`] for a handle that is registered under a name or is not PostgreSQL.
 #[cfg(feature = "postgres")]
 pub(crate) fn require_pg_admin(
-    admin: laravel::db::AnyConnection,
-) -> Result<laravel::db::AnyConnection, crate::error::TenancyError> {
+    admin: laravel::db::Connection,
+) -> Result<laravel::db::Connection, crate::error::TenancyError> {
     if !is_on_demand(admin.name()) {
         return Err(crate::error::TenancyError::Config(
             "the admin connection must be an on-demand handle (DatabaseManager::connect), not a \
@@ -403,6 +403,53 @@ mod tests {
         assert_eq!(scrub("boom SQL: DROP DATABASE \"x\""), "boom");
         let both = scrub("e postgres://u:pw@h/db (Connection: c, Driver: d, SQL: SELECT 1)");
         assert_eq!(both, "e postgres://***@h/db");
+    }
+
+    #[test]
+    fn scrub_removes_credentials_from_database_error_display() {
+        use laravel::db::DatabaseError;
+
+        // What a driver could at worst put into an error: its own message with the URL in it.
+        // The texts are copied from the drivers:
+        // tokio-postgres-0.7.19/src/error/mod.rs:399 `invalid configuration`,
+        // tokio-postgres-0.7.19/src/error/mod.rs:402 `error connecting to server`,
+        // mysql_async-0.37.1/src/error/mod.rs:47 `URL error: `{}'`.
+        let pg = "postgres://app_user:Sup3rS3cret@db.internal:5432/app";
+        let mysql = "mysql://app_user:Sup3rS3cret@db.internal:3306/app";
+        let errors = [
+            DatabaseError::Io(std::io::Error::other(format!(
+                "error connecting to server: {pg}"
+            ))),
+            DatabaseError::Protocol(format!("invalid configuration: {pg}")),
+            DatabaseError::Tls(format!("error connecting to server: {pg}?sslmode=require")),
+            DatabaseError::Protocol(format!("URL error: `{mysql}'")),
+            DatabaseError::Io(std::io::Error::other(format!("URL error: `{mysql}'"))),
+        ];
+        for error in errors {
+            let error = laravel::Error::from(error);
+            for text in [
+                error.to_string(),
+                format!("{error:#}"),
+                format!("{error:?}"),
+            ] {
+                let scrubbed = scrub(&text);
+                assert!(!scrubbed.contains("Sup3rS3cret"), "{scrubbed}");
+                assert!(!scrubbed.contains("app_user"), "{scrubbed}");
+            }
+            assert!(scrub(&error.to_string()).contains("://***@db.internal"));
+        }
+    }
+
+    #[test]
+    fn scrub_keeps_the_sqlstate_code_visible() {
+        for text in [
+            "ERROR 1062 (23000): Duplicate entry 'acme' for key 'tenants.PRIMARY'",
+            "duplicate key value violates unique constraint \"tenants_pkey\" (SQLSTATE 23505)",
+        ] {
+            assert_eq!(scrub(text), text);
+            let framework = format!("{text} (Connection: c, Driver: d, SQL: SELECT 1)");
+            assert_eq!(scrub(&framework), text);
+        }
     }
 
     #[test]

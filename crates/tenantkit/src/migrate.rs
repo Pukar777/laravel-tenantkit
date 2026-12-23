@@ -60,7 +60,7 @@ const PG_TRY_LOCK_SQL: &str = "SELECT pg_try_advisory_xact_lock($1)";
 #[cfg(feature = "postgres")]
 #[derive(Debug)]
 pub struct PgAdvisoryLock {
-    admin: laravel::db::AnyConnection,
+    admin: laravel::db::Connection,
     timeout: Duration,
 }
 
@@ -81,7 +81,7 @@ impl PgAdvisoryLock {
     /// # Errors
     ///
     /// [`TenancyError::Config`] when `admin` is a registered connection or not PostgreSQL.
-    pub fn new(admin: laravel::db::AnyConnection, timeout: Duration) -> Result<Self, TenancyError> {
+    pub fn new(admin: laravel::db::Connection, timeout: Duration) -> Result<Self, TenancyError> {
         Ok(Self {
             admin: crate::util::require_pg_admin(admin)?,
             timeout,
@@ -91,7 +91,7 @@ impl PgAdvisoryLock {
 
 #[cfg(feature = "postgres")]
 async fn acquire_xact_lock(
-    tx: &mut laravel::db::AnyTransaction<'_>,
+    tx: &mut laravel::db::Transaction<'_>,
     key: i64,
     timeout: Duration,
 ) -> laravel::Result<bool> {

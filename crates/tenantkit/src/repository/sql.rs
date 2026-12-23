@@ -2,7 +2,7 @@
 
 mod turns;
 
-use laravel::db::{self, AnyConnection, AnyTransaction, Driver};
+use laravel::db::{self, Connection, Driver, Transaction};
 use laravel::time::Timestamp;
 use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 
@@ -24,11 +24,15 @@ use crate::util::BoxFuture;
 /// # SQLite
 ///
 /// SQLite lets one connection write at a time, and it starves the unlucky: a writer that finds
-/// the file locked polls with a growing sleep until the busy timeout, while a writer that has
-/// just committed asks again at once and wins over the sleepers. In the default rollback-journal
-/// mode every commit also locks readers out, so a read can starve behind a run of back-to-back
-/// commits in the same way. Under steady load that surfaces as "the database is locked" errors
-/// from creates, lookups and request identification alike.
+/// the file locked polls with a growing sleep until the busy timeout (5 s by default), while a
+/// writer that has just committed asks again at once and wins over the sleepers. The framework
+/// gives each SQLite connection its own worker thread and opens a writable database file in WAL
+/// mode unless the connection sets a journal mode (`laravel-rust-database` 0.5.0,
+/// `db/driver/sqlite.rs`, the module docs and the pragmas of the open function), so readers
+/// normally run beside the writer. In a rollback-journal mode every commit also locks readers
+/// out, and a read can then starve behind a run of back-to-back commits in the same way. Under
+/// steady load that surfaces as "the database is locked" errors from creates, lookups and
+/// request identification alike.
 ///
 /// The repository therefore queues its own central access in this process before it reaches the
 /// file: writes (`create`, `add_domain`, `transition`) take the turn exclusively, first-come
@@ -42,9 +46,9 @@ use crate::util::BoxFuture;
 /// What is outside the queue still meets SQLite's own busy handling: the application's other
 /// queries on the same file (sessions, cache, jobs), any other process, and a second connection
 /// name that points at the same file. For that, put `?journal_mode=wal&busy_timeout=30000` in
-/// the central connection's SQLite URL. WAL lets readers and the writer run side by side and
-/// shortens every commit, and a generous busy timeout covers the rest. Keep transactions on the
-/// file short.
+/// the central connection's SQLite URL. WAL (already the default for a writable file) lets
+/// readers and the writer run side by side and shortens every commit, and a generous busy
+/// timeout covers the rest. Keep transactions on the file short.
 ///
 /// On SQLite, do not call the repository, or anything that identifies a tenant, inside a central
 /// transaction. Your transaction can hold SQLite's write lock while it waits for the queue's turn,
@@ -96,7 +100,7 @@ impl SqlTenantRepository {
     /// [`tenant_exists`] inside a read turn. Call it only when no turn is held.
     async fn tenant_registered(
         &self,
-        central: &AnyConnection,
+        central: &Connection,
         id: &str,
     ) -> Result<bool, TenancyError> {
         let _turn = self.read_turn(central.driver()).await;
@@ -106,14 +110,14 @@ impl SqlTenantRepository {
     /// [`domain_exists`] inside a read turn. Call it only when no turn is held.
     async fn domain_registered(
         &self,
-        central: &AnyConnection,
+        central: &Connection,
         domain: &str,
     ) -> Result<bool, TenancyError> {
         let _turn = self.read_turn(central.driver()).await;
         domain_exists(central, domain).await
     }
 
-    fn connection(&self) -> Result<AnyConnection, TenancyError> {
+    fn connection(&self) -> Result<Connection, TenancyError> {
         // The framework's error is not echoed: it may describe the connection's configuration.
         db::connection(&self.central).map_err(|_| {
             TenancyError::Database(format!(
@@ -167,14 +171,14 @@ fn decode_domain(value: &str) -> Result<DomainName, TenancyError> {
         .map_err(|_| TenancyError::Database("unexpected domain in the domains table".into()))
 }
 
-async fn tenant_exists(central: &AnyConnection, id: &str) -> Result<bool, TenancyError> {
+async fn tenant_exists(central: &Connection, id: &str) -> Result<bool, TenancyError> {
     let found = db::query!(central, "SELECT 1 FROM tenants WHERE id = {id}")
         .select_one()
         .await?;
     Ok(found.is_some())
 }
 
-async fn domain_exists(central: &AnyConnection, domain: &str) -> Result<bool, TenancyError> {
+async fn domain_exists(central: &Connection, domain: &str) -> Result<bool, TenancyError> {
     let found = db::query!(central, "SELECT 1 FROM domains WHERE domain = {domain}")
         .select_one()
         .await?;
@@ -182,7 +186,7 @@ async fn domain_exists(central: &AnyConnection, domain: &str) -> Result<bool, Te
 }
 
 async fn insert_domain(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     tenant_id: &str,
     domain: &str,
     now: Timestamp,
@@ -198,7 +202,7 @@ async fn insert_domain(
 }
 
 async fn insert_tenant(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     new: &NewTenant,
     now: Timestamp,
 ) -> laravel::Result<()> {
@@ -229,7 +233,7 @@ fn now_micros() -> Timestamp {
 /// transaction that starts with a read and then upgrades to a write fails at once with
 /// `SQLITE_BUSY` under concurrency, while a first write waits for the busy timeout.
 async fn write_tenant(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     new: &NewTenant,
     domains: &[DomainName],
     now: Timestamp,
@@ -311,13 +315,21 @@ impl SqlTenantRepository {
         let (id, from, to) = (id.as_str(), from.as_str(), to.as_str());
         let now = now_micros();
         let turn = self.write_turn(central.driver()).await;
-        let changed = db::query!(
-            central,
-            "UPDATE tenants SET status = {to}, updated_at = {now} \
-             WHERE id = {id} AND status = {from}"
-        )
-        .update()
-        .await;
+        // In a transaction on purpose: the framework runs a query on a pooled connection again
+        // after a lost connection, and a second run of a change that had committed matches no
+        // row, which would be reported as a conflict. A transaction's queries and its commit are
+        // not retried (laravel-rust-database 0.5.0, `db/transaction.rs`).
+        let changed = central
+            .transaction(async |tx| {
+                db::query!(
+                    tx,
+                    "UPDATE tenants SET status = {to}, updated_at = {now} \
+                     WHERE id = {id} AND status = {from}"
+                )
+                .update()
+                .await
+            })
+            .await;
         drop(turn);
         Ok(changed? == 1)
     }

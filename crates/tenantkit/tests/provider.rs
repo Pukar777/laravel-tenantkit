@@ -616,6 +616,28 @@ async fn provisioning_end_to_end_through_the_container(app: Application) {
     );
 }
 
+#[laravel::test(app = create)]
+async fn boots_on_laravel_rust_0_3_with_sqlite_end_to_end(app: Application) {
+    app.boot().await.unwrap();
+    migrated(&app).await;
+
+    let tenant = provision("acme", &[]).await;
+    app.command("tenants:migrate").await.assert_successful();
+    let name = tenancy::run(Arc::new(tenant), async {
+        laravel::db::query!("INSERT INTO projects (name) VALUES ('first')")
+            .statement()
+            .await?;
+        laravel::db::query!("SELECT name FROM projects")
+            .scalar::<String>()
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(name.as_deref(), Some("first"));
+}
+
 /// Nothing but the tenant's file, its lock and SQLite's own siblings is in the directory.
 fn assert_only_acme_files(directory: &std::path::Path) {
     let entries: Vec<String> = std::fs::read_dir(directory)

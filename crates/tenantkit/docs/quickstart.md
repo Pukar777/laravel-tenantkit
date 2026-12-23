@@ -13,7 +13,7 @@ How the code in this guide was checked:
 ## What you need
 
 - Rust 1.99 or newer (the `rust-version` of the crate).
-- A Laravel Rust 0.2 application (`laravel-rust` 0.2.x; tenantkit accepts `>=0.2, <0.3`).
+- A Laravel Rust 0.5 application (`laravel-rust` 0.5.x; tenantkit accepts `>=0.5, <0.6`).
 - SQLite, or PostgreSQL 13 or newer with a role that may create and drop databases.
 
 ## 1. Install
@@ -22,7 +22,7 @@ Add the crate and turn on one database driver. tenantkit has no default features
 
 ```toml
 [dependencies]
-laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+laravel-rust = { version = "0.5", features = ["database-sqlite"] }
 laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
@@ -43,12 +43,12 @@ Your tenant migrations are the ordinary Laravel Rust migration files for the tab
 
 `database/tenant_migrations/2026_01_01_000001_create_projects_table.rs`:
 
-Source: `app/database/tenant_migrations/2026_01_01_000001_create_projects_table.rs`, lines 1-11.
+Source: `app/database/tenant_migrations/2026_01_01_000001_create_projects_table.rs`, lines 1-11, with the transaction type renamed to `Transaction`, its name in `laravel-rust` 0.5.
 
 ```rust,ignore
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("projects", |table| {
             table.id();

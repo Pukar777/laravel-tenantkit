@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::config::database::ConnectionConfig;
-use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+use laravel::config::database::{ConnectionConfig, SqliteOptions};
 use laravel::db::{self};
 use tenantkit::{
     Bootstrapper, CreateTenant, DropConfirmation, Fingerprint, ScopedFuture, TargetResolver,
@@ -297,9 +296,7 @@ struct SwitchingTargets {
 impl TargetResolver for SwitchingTargets {
     fn target(&self, _tenant: &Tenant) -> Result<TenantTarget, TenancyError> {
         let path = &self.files[self.active.load(Ordering::SeqCst)];
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(false);
+        let options = SqliteOptions::new().filename(path).create_if_missing(false);
         Ok(TenantTarget {
             config: ConnectionConfig::sqlite(options),
             fingerprint: Fingerprint::new(format!("sqlite:{}", path.display()), None),

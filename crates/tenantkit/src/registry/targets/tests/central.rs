@@ -28,12 +28,12 @@ fn pg_targets_with_central(
 #[test]
 fn a_tenant_database_named_like_the_separate_central_database_is_refused() {
     let template = "postgres://admin:Sup3rS3cret@db.internal/tpl_db";
-    // Every way sqlx can name the central database, on any host.
+    // Every way the framework can name the central database, on any host.
     let centrals = [
         "postgres://admin:Sup3rS3cret@other.host:6543/tenant_acme",
         "postgres://admin:Sup3rS3cret@other.host/central?dbname=tenant_acme",
         "postgres://admin:Sup3rS3cret@other.host/%74enant_acme",
-        // No database: sqlx falls back to the user name.
+        // No database: the server falls back to the user name.
         "postgres://tenant_acme:Sup3rS3cret@other.host",
         "postgres://admin:Sup3rS3cret@other.host?user=tenant_acme",
     ];
@@ -70,11 +70,11 @@ fn a_tenant_database_named_like_the_separate_central_database_is_refused() {
 #[cfg(feature = "postgres")]
 #[test]
 fn a_typed_separate_central_connection_is_compared_by_its_effective_database() {
-    use laravel::db::sqlx::postgres::PgConnectOptions;
+    use laravel::config::database::PostgresOptions;
 
     let template = "postgres://admin:Sup3rS3cret@db.internal/tpl_db";
-    let with_database = Source::Postgres(PgConnectOptions::new().database("tenant_acme"));
-    let by_user_only = Source::Postgres(PgConnectOptions::new().username("tenant_acme"));
+    let with_database = Source::Postgres(PostgresOptions::new().database("tenant_acme"));
+    let by_user_only = Source::Postgres(PostgresOptions::new().username("tenant_acme"));
     for central in [with_database, by_user_only] {
         let targets = pg_targets_with_central(template, &central).unwrap();
         assert!(matches!(
@@ -85,13 +85,166 @@ fn a_typed_separate_central_connection_is_compared_by_its_effective_database() {
     }
 }
 
+// Branch A of the M2-01 brief: `PostgresOptions.database` and `.username` are public fields, so a
+// typed central connection is compared by its effective database, never refused unseen.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_typed_separate_central_postgres_connection_is_refused_or_compared() {
+    use laravel::config::database::PostgresOptions;
+
+    let template = "postgres://admin:Sup3rS3cret@db.internal/tpl_db";
+    let typed = |options: PostgresOptions| Source::Postgres(options.password("Sup3rS3cret"));
+    let refused = [
+        typed(
+            PostgresOptions::new()
+                .database("tenant_acme")
+                .username("app"),
+        ),
+        typed(PostgresOptions::new().username("tenant_acme")),
+        // An empty database name makes the server use the user name.
+        typed(PostgresOptions::new().database("").username("tenant_acme")),
+    ];
+    for central in refused {
+        let targets = pg_targets_with_central(template, &central).unwrap();
+
+        let error = targets.target(&tenant("acme")).err().expect("refused");
+
+        assert!(matches!(error, TenancyError::Registry(_)), "{error:?}");
+        let text = format!("{error} {error:?}");
+        assert!(
+            !text.contains("tenant_acme") && !text.contains("Sup3rS3cret"),
+            "{text}"
+        );
+        assert!(targets.target(&tenant("beta")).is_ok());
+    }
+    // A database name wins over the user name.
+    let central = typed(
+        PostgresOptions::new()
+            .database("central")
+            .username("tenant_acme"),
+    );
+    let targets = pg_targets_with_central(template, &central).unwrap();
+    assert!(targets.target(&tenant("acme")).is_ok());
+}
+
+#[test]
+fn a_url_separate_central_postgres_connection_is_still_compared() {
+    let template = "postgres://admin:Sup3rS3cret@db.internal/tpl_db";
+    let central = url_source("postgresql://app:Sup3rS3cret@central.internal/tenant_acme");
+    let targets = pg_targets_with_central(template, &central).unwrap();
+
+    let error = targets.target(&tenant("acme")).err().expect("refused");
+
+    assert!(matches!(error, TenancyError::Registry(_)), "{error:?}");
+    let text = format!("{error} {error:?}");
+    assert!(
+        !text.contains("tenant_acme") && !text.contains("Sup3rS3cret"),
+        "{text}"
+    );
+    assert!(targets.target(&tenant("beta")).is_ok());
+}
+
+/// A connection the framework itself builds from `config`, as the provider passes it.
+#[cfg(feature = "postgres")]
+fn handle(config: ConnectionConfig) -> Connection {
+    use laravel::config::database::Database;
+    use laravel::db::DatabaseManager;
+
+    DatabaseManager::new(&Database::default(), "/")
+        .connect(config)
+        .unwrap()
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn a_template_or_central_with_a_write_url_endpoint_is_refused() {
+    use laravel::config::database::Endpoint;
+
+    let plain = || ConnectionConfig::new("postgres://app:Sup3rS3cret@db.internal/central");
+    let elsewhere = "postgres://app:Sup3rS3cret@other.internal/tenant_acme";
+    let with_write = |endpoint: Endpoint| {
+        let mut config = plain();
+        config.write = Some(endpoint);
+        config
+    };
+    let with_read = |endpoint: Endpoint| {
+        let mut config = plain();
+        config.read = Some(endpoint);
+        config
+    };
+    let build = |template: ConnectionConfig, central: Option<ConnectionConfig>| {
+        let central = central.map(handle);
+        TemplateTargets::with_central(
+            &handle(template),
+            central.as_ref(),
+            &TenancyConfig::default(),
+            Path::new("/unused"),
+            Path::new("/"),
+        )
+    };
+    let refused = [
+        (with_write(Endpoint::new(elsewhere)), None),
+        (with_read(Endpoint::new(elsewhere)), None),
+        (plain(), Some(with_write(Endpoint::new(elsewhere)))),
+        (plain(), Some(with_read(Endpoint::new(elsewhere)))),
+    ];
+    for (template, central) in refused {
+        let error = build(template, central).expect_err("a URL endpoint is refused");
+        assert!(matches!(error, TenancyError::Config(_)), "{error:?}");
+        let text = format!("{error} {error:?}");
+        for secret in ["Sup3rS3cret", "other.internal", "tenant_acme", "://"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+    }
+    let new_alone = TemplateTargets::new(
+        &handle(with_write(Endpoint::new(elsewhere))),
+        &TenancyConfig::default(),
+        Path::new("/unused"),
+        Path::new("/"),
+    );
+    assert!(matches!(new_alone, Err(TenancyError::Config(_))));
+    // A host address keeps the source's database, so it stays allowed.
+    let addresses = || Endpoint::hosts(["replica-1", "replica-2:6432"]);
+    assert!(build(with_write(addresses()), Some(with_read(addresses()))).is_ok());
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn a_central_connection_of_another_driver_is_ignored() {
     let central = file_source(Path::new("/data/tenant_acme"));
-    let targets = pg_targets_with_central("postgres://a:b@h/tpl_db", &central).unwrap();
+    let targets = TemplateTargets::from_sources(
+        Driver::Postgres,
+        &url_source("postgres://a:b@h/tpl_db"),
+        Some(CentralSource {
+            driver: Driver::Sqlite,
+            source: &central,
+        }),
+        &TenancyConfig::default(),
+        Path::new("/unused"),
+        Path::new("/"),
+    )
+    .unwrap();
 
     assert!(targets.target(&tenant("acme")).is_ok());
+}
+
+// The arm for an unknown kind is reached by an application that has the framework's PostgreSQL
+// driver without tenantkit's `postgres` feature: its typed options cannot be read. A test with
+// every feature on reaches the same arm with another kind of source under a PostgreSQL driver.
+#[cfg(feature = "sqlite")]
+#[test]
+fn an_unknown_central_source_kind_is_refused_not_assumed_different() {
+    let central = file_source(Path::new("/data/tenant_acme"));
+
+    let error = pg_targets_with_central("postgres://a:Sup3rS3cret@h/tpl_db", &central)
+        .expect_err("a source that cannot be read is refused");
+
+    assert!(matches!(error, TenancyError::Config(_)), "{error:?}");
+    let text = format!("{error} {error:?}");
+    for secret in ["Sup3rS3cret", "tenant_acme", "://"] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+    assert!(text.contains("`postgres` feature"), "{text}");
 }
 
 /// SQLite targets for a template file, with a separate central connection file.

@@ -1,6 +1,6 @@
 # tenantkit
 
-Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.2.x). The package is `laravel-tenantkit`; you import it as `tenantkit`.
+Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.5.x). The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
 tenantkit 0.1 is an early release. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it.
 
@@ -10,7 +10,7 @@ tenantkit ships a version-matched agent skill, so an agent does not have to gues
 
 ```toml
 [dependencies]
-laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+laravel-rust = { version = "0.5", features = ["database-sqlite"] }
 laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 
@@ -50,7 +50,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 
 ```toml
 [dependencies]
-laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+laravel-rust = { version = "0.5", features = ["database-sqlite"] }
 laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 ```
 

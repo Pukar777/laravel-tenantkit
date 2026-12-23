@@ -96,7 +96,7 @@ fn pg_url_rejects_other_schemes_and_garbage_without_echoing_the_input() {
 
 #[test]
 fn pg_url_removes_a_dbname_query_parameter() {
-    // sqlx reads `dbname` and lets it override the path: keeping it would send every tenant
+    // The framework reads `dbname` and lets it override the path: keeping it would send every tenant
     // to one database.
     let url = pg_tenant_url(
         "postgres://u:p@h/central?dbname=central&sslmode=require",
@@ -123,7 +123,7 @@ fn pg_descriptor_excludes_the_password() {
 
 #[test]
 fn pg_descriptor_and_credentials_follow_query_overrides() {
-    // sqlx lets `host`, `port`, `user` and `password` parameters override the URL parts.
+    // The framework lets `host`, `port`, `user` and `password` parameters override the URL parts.
     let base = pg_targets("postgres://u:p@h:1/c")
         .target(&tenant("acme"))
         .unwrap();
@@ -210,9 +210,9 @@ fn a_postgres_template_that_is_not_a_postgres_url_fails_at_construction() {
 #[cfg(feature = "postgres")]
 #[test]
 fn typed_postgres_source_is_rejected() {
-    use laravel::db::sqlx::postgres::PgConnectOptions;
+    use laravel::config::database::PostgresOptions;
 
-    let source = Source::Postgres(PgConnectOptions::new().host("h").database("d"));
+    let source = Source::Postgres(PostgresOptions::new().host("h").database("d"));
     let error = TemplateTargets::from_source(
         Driver::Postgres,
         &source,
@@ -242,11 +242,23 @@ fn mysql_template_is_unsupported() {
     }
 }
 
+/// Opens `config` through the framework's own manager, as the application would, and runs
+/// `SELECT 1`. Relative SQLite files resolve against `base`.
+#[cfg(feature = "sqlite")]
+async fn framework_select_one(base: &Path, config: ConnectionConfig) -> laravel::Result<()> {
+    use laravel::config::database::Database;
+    use laravel::db::DatabaseManager;
+
+    let manager = DatabaseManager::new(&Database::default(), base);
+    let connection = manager.connect(config)?;
+    let found = connection.query("SELECT 1").select_one().await;
+    connection.close().await;
+    found.map(drop)
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_target_does_not_create_missing_files() {
-    use laravel::db::sqlx::ConnectOptions;
-
     let dir = tempfile::tempdir().unwrap();
     let targets = TemplateTargets::from_source(
         Driver::Sqlite,
@@ -259,11 +271,13 @@ async fn sqlite_target_does_not_create_missing_files() {
 
     let target = targets.target(&tenant("acme")).unwrap();
 
-    let Source::Sqlite(options) = &target.config.source else {
+    let Source::Sqlite(_) = &target.config.source else {
         panic!("expected typed SQLite options");
     };
     assert!(
-        options.connect().await.is_err(),
+        framework_select_one(Path::new("/"), target.config.clone())
+            .await
+            .is_err(),
         "a missing file must not open"
     );
     assert!(!dir.path().join("acme.sqlite").exists());
@@ -383,9 +397,9 @@ fn sqlite_targets_in(
 
 #[cfg(feature = "sqlite")]
 pub(super) fn file_source(central: &Path) -> Source {
-    use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+    use laravel::config::database::SqliteOptions;
 
-    Source::Sqlite(SqliteConnectOptions::new().filename(central))
+    Source::Sqlite(SqliteOptions::new().filename(central))
 }
 
 #[cfg(feature = "sqlite")]
@@ -584,7 +598,7 @@ fn a_template_created_after_construction_is_still_refused() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn framework_sqlite_url_options_are_accepted() {
-    // The framework strips these before SQLx sees the URL, so a template may carry them.
+    // The framework reads these options itself, so a template may carry them.
     let root = tempfile::tempdir().unwrap();
     let central = root.path().join("app.sqlite");
     std::fs::write(&central, b"CENTRAL-DATA").unwrap();
@@ -620,6 +634,107 @@ fn an_empty_dbname_parameter_is_treated_as_absent() {
     // The empty parameter is removed from the tenant's URL like any other `dbname`.
     let url = pg_tenant_url("postgres://u:p@h/central?dbname=", "tenant_acme").unwrap();
     assert_eq!(url, "postgres://u:p@h/tenant_acme");
+}
+
+#[test]
+fn an_empty_dbname_parameter_names_the_user_database() {
+    // The framework hands the server an empty database name, and the server then uses the user.
+    let templates = [
+        "postgres://tenant_acme:p@h/central?dbname=",
+        "postgres://tenant_acme:p@h/central?dbname=central&dbname=",
+        "postgres://u:p@h/central?dbname=&user=tenant_acme",
+    ];
+    for template in templates {
+        let targets = pg_targets(template);
+
+        let error = targets
+            .target(&tenant("acme"))
+            .err()
+            .expect("the user names the database");
+
+        assert!(
+            matches!(error, TenancyError::Registry(_)),
+            "{template}: {error:?}"
+        );
+        assert!(targets.target(&tenant("beta")).is_ok(), "{template}");
+    }
+    // With no user in the URL the framework connects as `postgres`, whatever `PGUSER` says.
+    assert_eq!(pg_template_database("postgres://h").unwrap(), "postgres");
+    assert_eq!(
+        pg_template_database("postgres://h/central?dbname=").unwrap(),
+        "postgres"
+    );
+}
+
+/// The file SQLite opened for `url`, asked of the framework itself.
+#[cfg(feature = "sqlite")]
+async fn framework_file(base: &Path, url: &str) -> PathBuf {
+    use laravel::config::database::Database;
+    use laravel::db::DatabaseManager;
+
+    let manager = DatabaseManager::new(&Database::default(), base);
+    let connection = manager.connect(ConnectionConfig::new(url)).unwrap();
+    let file = connection
+        .query("SELECT file FROM pragma_database_list WHERE name = 'main'")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .expect("a main database");
+    connection.close().await;
+    PathBuf::from(file)
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_sqlite_url_source_resolves_like_the_framework() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let base = root.join("app");
+    let tenants = root.join("tenants");
+    std::fs::create_dir_all(base.join("db")).unwrap();
+    let absolute = root.join("absolute.sqlite");
+    let files = [
+        base.join("db/relative.sqlite"),
+        base.join("db/spaced name.sqlite"),
+        base.join("up.sqlite"),
+        absolute.clone(),
+    ];
+    for file in &files {
+        std::fs::write(file, b"").unwrap();
+    }
+    let urls = [
+        "sqlite:db/relative.sqlite".to_owned(),
+        "sqlite://db/relative.sqlite?mode=rwc".to_owned(),
+        "sqlite:db/relative.sqlite?mode=ro".to_owned(),
+        "sqlite:db/spaced%20name.sqlite?mode=rw".to_owned(),
+        "sqlite:db/../up.sqlite".to_owned(),
+        format!("sqlite://{}?mode=rwc", absolute.display()),
+        format!("sqlite:{}?mode=ro", absolute.display()),
+        format!("sqlite:{}/db/../../absolute.sqlite", base.display()),
+    ];
+    for url in &urls {
+        let layout = sqlite_paths::prepare(&[&url_source(url)], &base, &tenants).unwrap();
+        let opened = framework_file(&base, url).await;
+        let [mirrored] = layout.central.as_slice() else {
+            panic!("{url}: {:?}", layout.central);
+        };
+        assert_eq!(
+            sqlite_paths::sqlite_resolve(mirrored),
+            sqlite_paths::sqlite_resolve(&opened),
+            "{url}"
+        );
+    }
+    // The URLs that name no file.
+    for url in [
+        "sqlite::memory:",
+        "sqlite:",
+        "sqlite:db/x.sqlite?mode=memory",
+    ] {
+        let layout = sqlite_paths::prepare(&[&url_source(url)], &base, &tenants).unwrap();
+        assert!(layout.central.is_empty(), "{url}: {:?}", layout.central);
+        assert_eq!(framework_file(&base, url).await, PathBuf::new(), "{url}");
+    }
+    assert!(!base.join("db/x.sqlite").exists());
 }
 
 #[cfg(all(feature = "sqlite", unix))]

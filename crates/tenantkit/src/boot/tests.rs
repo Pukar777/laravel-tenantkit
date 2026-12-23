@@ -5,6 +5,7 @@ use laravel::config::database::ConnectionConfig;
 use laravel::config::queue::{ConnectionConfig as QueueConnection, DatabaseQueue};
 use laravel::config::session::Driver as SessionDriver;
 use laravel::db::{Driver, Migrations};
+use laravel_database::db::migrations::MigrationsInternals as _;
 
 use super::{BootInputs, BootWarning, run_boot_checks};
 use crate::config::TenancyConfig;
@@ -412,6 +413,22 @@ fn tenant_migrations_registered_on_the_app_are_reported_by_name() {
         "{error:?}"
     );
     assert!(error.to_string().contains(PROJECTS));
+}
+
+#[test]
+fn the_tenant_set_check_uses_the_framework_by_name() {
+    let mut case = Case::new();
+    case.app.add(tenant_set());
+    // The names the framework's own lookup gives for the set both sides hold.
+    let tenant_names: Vec<&str> = case.tenant.by_name().into_keys().collect();
+    assert_eq!(tenant_names, [PROJECTS, STATUS]);
+
+    let error = case.error();
+
+    let BootCheckError::TenantMigrationsRegisteredOnApp { names } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(names, &tenant_names);
 }
 
 #[test]

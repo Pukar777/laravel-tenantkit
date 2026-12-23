@@ -78,16 +78,15 @@ pub async fn migrated(app: &Application) {
 /// The file of the central database, read from its connection configuration.
 pub fn central_file() -> std::path::PathBuf {
     use laravel::config::database::Source;
-    use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 
     let connection = laravel::db::connection(CENTRAL).unwrap();
     match &connection.configuration().source {
-        Source::Sqlite(options) => options.get_filename().to_path_buf(),
-        Source::Url(url) => url
-            .parse::<SqliteConnectOptions>()
-            .unwrap()
-            .get_filename()
-            .to_path_buf(),
+        Source::Sqlite(options) => options.filename.clone(),
+        // The tests configure `sqlite://<absolute path>?mode=rwc` (see `builder`).
+        Source::Url(url) => {
+            let path = url.strip_prefix("sqlite://").unwrap();
+            path.split_once('?').map_or(path, |(path, _)| path).into()
+        }
         _ => panic!("the central connection is not SQLite"),
     }
 }

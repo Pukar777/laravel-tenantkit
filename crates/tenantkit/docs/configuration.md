@@ -127,7 +127,9 @@ Reasons you can see in `TemplateConnectionUnusable`:
 
 | Reason | Fix |
 |---|---|
-| `a PostgreSQL template must be configured with a URL, see the quickstart` | Configure the connection with `DATABASE_URL` (or `ConnectionConfig::new(url)`), not with typed `PgConnectOptions`. |
+| `a PostgreSQL template must be configured with a URL, see the quickstart` | Configure the connection with `DATABASE_URL` (or `ConnectionConfig::new(url)`), not with typed `PostgresOptions`. |
+| `configuration error: the central connection's settings cannot be read, ...` | A PostgreSQL central connection with typed options, in a build that has the framework's PostgreSQL driver but not tenantkit's `postgres` feature. Enable that feature, or configure the central connection with a URL. |
+| `configuration error: the template or central connection has a read or write endpoint given as a URL; ...` | A URL in `read` or `write` replaces the connection's own URL, so tenantkit cannot tell which database it reaches. Give the endpoint as host addresses (`host` or `host:port`, which keep the database and the credentials), or remove it. This also applies to `DB_WRITE_URL`, which is always a URL, and to `DB_READ_HOSTS` entries that contain `://`. |
 | `MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite` | Use PostgreSQL or SQLite. MySQL and MariaDB are not provisioned in 0.1. |
 | `the connection is not defined or its driver is not compiled in` | `TENANCY_TEMPLATE_CONNECTION` names a connection that does not exist, or the tenantkit feature for its driver is off. |
 | `connection registry error: the tenant directory must not contain the template or central database file; move TENANCY_SQLITE_DIRECTORY or the SQLite database file` | The SQLite central or template file sits inside `TENANCY_SQLITE_DIRECTORY`. Move one of them. |

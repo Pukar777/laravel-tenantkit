@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** tenantkit now requires `laravel-rust` and `laravel-rust-database` 0.5 (`>=0.5, <0.6`). Use tenantkit 0.1.x with laravel-rust 0.2.
+- **Breaking:** tenant and central migrations take `&mut laravel::db::Transaction<'_>`, following the framework's 0.3 database API.
+- On laravel-rust 0.5, tenant SQLite files open with the framework's defaults: WAL and `synchronous=NORMAL`. A power loss can lose the last commits.
+- A tenant status change runs inside a transaction, so the framework's lost-connection retry cannot turn a committed change into a false conflict.
+
+### Added
+
+- Boot refuses a central or template connection whose write or read endpoint is a URL, for example from `DB_WRITE_URL`. Such an endpoint points somewhere tenantkit's target checks cannot see.
+- Boot refuses a separate central connection that tenantkit cannot inspect. For example, typed PostgreSQL options while tenantkit's `postgres` feature is off. Before, it was treated as a different database.
+- `limits-and-operations.md` explains laravel-rust 0.5's retry after a lost connection. tenantkit's own writes are never applied twice. An app's tenant writes outside a transaction can be applied twice, so protect them with a unique index.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

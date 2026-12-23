@@ -406,6 +406,35 @@ async fn concurrent_transitions_only_one_wins(app: Application) {
     assert_eq!((wins, misses), (1, 7), "{results:?}");
 }
 
+// A query on a pooled connection is run again after a lost connection, and a retried status
+// change that had committed would be reported as a conflict. Refusing transactions shows that
+// the update is made in one, and a transaction's queries are not retried.
+#[laravel::test(app = create)]
+async fn a_status_transition_runs_in_a_central_transaction(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &[]).await.unwrap();
+    let manager = laravel::container::resolve::<db::DatabaseManager>()
+        .await
+        .unwrap();
+    manager.before_starting_transaction(|_, _| Err(laravel::Error::msg("transaction refused")));
+
+    let result = repo
+        .transition(
+            &id("acme"),
+            TenantStatus::Pending,
+            TenantStatus::Provisioning,
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(TenancyError::Database(_))),
+        "{result:?}"
+    );
+    let tenant = repo.find(&id("acme")).await.unwrap().unwrap();
+    assert_eq!(tenant.status, TenantStatus::Pending);
+}
+
 #[laravel::test(app = create)]
 async fn data_round_trips_nested_json(app: Application) {
     migrated(&app).await;

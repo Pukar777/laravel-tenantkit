@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use laravel::config::database::ConnectionConfig;
-use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+use laravel::config::database::{ConnectionConfig, SqliteOptions};
 use laravel::db::{self, DatabaseManager, Migrations};
 use tempfile::TempDir;
 use tenantkit::{
@@ -184,9 +183,7 @@ impl Harness {
 
 /// Creates the SQLite file at `path` with `info(marker)` holding one row `marker`.
 pub async fn seed_file(path: &Path, marker: &str) {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true);
+    let options = SqliteOptions::new().filename(path).create_if_missing(true);
     let connection = db::manager()
         .connect(ConnectionConfig::sqlite(options))
         .unwrap();

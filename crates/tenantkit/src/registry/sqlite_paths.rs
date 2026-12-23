@@ -1,8 +1,9 @@
 //! SQLite path handling for [`TemplateTargets`](super::TemplateTargets).
 //!
 //! Which file a tenant opens must be decided exactly as the framework and SQLite decide it, or
-//! a tenant could be served the central database. The framework joins a relative file name to
-//! the application base path (`laravel-rust-database` `backend.rs`, `Backend::options`), and
+//! a tenant could be served the central database. The framework reads a `sqlite:` URL itself
+//! (`laravel-rust-database` 0.5.0 `db/driver/options.rs`, `parse_sqlite_url`) and joins a
+//! relative file name to the application base path (`DriverOptions::resolve`, same file).
 //! SQLite's unix VFS then walks the path component by component: it follows each symbolic link
 //! it meets and applies `..` to the path resolved so far, keeping a missing component as
 //! written. [`sqlite_resolve`] reproduces that walk, and a tenant is compared with the central
@@ -12,13 +13,9 @@
 use std::path::{Component, Path, PathBuf};
 
 use laravel::config::database::Source;
-use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 
+use super::targets::percent_decode;
 use crate::error::TenancyError;
-
-/// The `journal_mode`, `synchronous` and `busy_timeout` URL options the framework strips before
-/// it hands a SQLite URL to `SQLx` (`sqlite_url_options`), which rejects them.
-const FRAMEWORK_PRAGMAS: [&str; 3] = ["journal_mode", "synchronous", "busy_timeout"];
 
 /// The most symbolic links SQLite follows while resolving one path (`SQLITE_MAX_SYMLINK`).
 const MAX_SYMLINKS: usize = 100;
@@ -207,11 +204,11 @@ fn same_inode(_left: &Path, _right: &Path) -> bool {
 /// The file the template points at, resolved with `base`; `None` for an in-memory database.
 fn template_file(source: &Source, base: &Path) -> Result<Option<PathBuf>, TenancyError> {
     let parsed;
-    let options = match source {
-        Source::Sqlite(options) => options,
+    let (filename, in_memory) = match source {
+        Source::Sqlite(options) => (&options.filename, options.in_memory),
         Source::Url(url) => {
             parsed = url_options(url)?;
-            &parsed
+            (&parsed.filename, parsed.in_memory)
         }
         _ => {
             return Err(TenancyError::Config(
@@ -219,31 +216,59 @@ fn template_file(source: &Source, base: &Path) -> Result<Option<PathBuf>, Tenanc
             ));
         }
     };
-    Ok(joined_sqlite_path(base, options.get_filename()))
+    if in_memory {
+        return Ok(None);
+    }
+    Ok(joined_sqlite_path(base, filename))
 }
 
-/// Parses a SQLite URL the way the framework does: the options `SQLx` rejects are removed
-/// first (they do not change which file is opened).
-fn url_options(url: &str) -> Result<SqliteConnectOptions, TenancyError> {
+/// What a SQLite URL says about the file it opens.
+#[derive(Debug)]
+struct SqliteUrl {
+    filename: PathBuf,
+    in_memory: bool,
+}
+
+/// Reads a SQLite URL as `parse_sqlite_url` does (`laravel-rust-database` 0.5.0,
+/// `db/driver/options.rs`), for the two things that decide the file: the path, percent-decoded,
+/// and every `mode` parameter in order. The other parameters never change the file.
+///
+/// # Errors
+///
+/// [`TenancyError::Config`] without the `sqlite:` prefix or for an unknown `mode`. The text
+/// never holds the URL.
+fn url_options(url: &str) -> Result<SqliteUrl, TenancyError> {
     let invalid = || TenancyError::Config("the template connection URL is not valid".to_owned());
-    let Some((database, query)) = url.split_once('?') else {
-        return url.parse().map_err(|_| invalid());
+    let rest = url.strip_prefix("sqlite:").ok_or_else(invalid)?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let path = path.strip_prefix("//").unwrap_or(path);
+    let mut parsed = if path.is_empty() || path == ":memory:" {
+        in_memory_database()
+    } else {
+        SqliteUrl {
+            filename: PathBuf::from(percent_decode(path)),
+            in_memory: false,
+        }
     };
-    let (pragmas, rest): (Vec<_>, Vec<_>) = url::form_urlencoded::parse(query.as_bytes())
-        .partition(|(key, _)| FRAMEWORK_PRAGMAS.contains(&&**key));
-    if pragmas.is_empty() {
-        return url.parse().map_err(|_| invalid());
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key != "mode" {
+            continue;
+        }
+        match &*value {
+            "ro" => parsed.in_memory = false,
+            "rw" | "rwc" => {}
+            "memory" => parsed = in_memory_database(),
+            _ => return Err(invalid()),
+        }
     }
-    let mut stripped = database.to_owned();
-    if !rest.is_empty() {
-        stripped.push('?');
-        stripped.push_str(
-            &url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(rest)
-                .finish(),
-        );
+    Ok(parsed)
+}
+
+fn in_memory_database() -> SqliteUrl {
+    SqliteUrl {
+        filename: PathBuf::from(":memory:"),
+        in_memory: true,
     }
-    stripped.parse().map_err(|_| invalid())
 }
 
 #[cfg(test)]
@@ -379,6 +404,77 @@ mod tests {
     }
 
     #[test]
+    fn memory_mode_and_empty_paths_mean_no_file() {
+        for url in [
+            "sqlite:",
+            "sqlite://",
+            "sqlite::memory:",
+            "sqlite://:memory:",
+            "sqlite:?mode=rwc",
+            "sqlite:a.sqlite?mode=memory",
+            "sqlite:a.sqlite?mode=ro&mode=memory",
+            "sqlite:a.sqlite?mode=memory&mode=ro",
+            "sqlite::memory:?mode=ro",
+        ] {
+            let source = Source::Url(url.to_owned());
+            assert_eq!(
+                template_file(&source, Path::new("/app")).unwrap(),
+                None,
+                "{url}"
+            );
+        }
+        // `mode=ro` after a path keeps the file, and only one `sqlite:` prefix is removed.
+        for (url, file) in [
+            ("sqlite:a.sqlite?mode=ro", "/app/a.sqlite"),
+            ("sqlite:sqlite:a.sqlite", "/app/sqlite:a.sqlite"),
+        ] {
+            let source = Source::Url(url.to_owned());
+            assert_eq!(
+                template_file(&source, Path::new("/app")).unwrap(),
+                Some(file.into()),
+                "{url}"
+            );
+        }
+        let refused = url_options("a.sqlite").unwrap_err();
+        assert!(matches!(refused, TenancyError::Config(_)), "{refused:?}");
+    }
+
+    #[test]
+    fn unknown_query_parameters_do_not_change_the_file() {
+        for query in [
+            "immutable=1",
+            "vfs=unix-none",
+            "filename=/etc/other.sqlite",
+            "path=other.sqlite&database=other",
+            "cache=private&foreign_keys=off&statement_cache_capacity=1",
+            "",
+        ] {
+            let parsed = url_options(&format!("sqlite:a.sqlite?{query}")).unwrap();
+            assert_eq!(parsed.filename, Path::new("a.sqlite"), "{query}");
+            assert!(!parsed.in_memory, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_url_path_is_percent_decoded_lossily() {
+        for (url, file) in [
+            ("sqlite:a%20b.sqlite", "a b.sqlite"),
+            ("sqlite:%61.sqlite", "a.sqlite"),
+            ("sqlite:db%2Fa.sqlite", "db/a.sqlite"),
+            ("sqlite:a%3Fmode=memory", "a?mode=memory"),
+            // Escapes that are not two hex digits stay as they are; `+` is not a space.
+            ("sqlite:a%zz+b%2.sqlite%", "a%zz+b%2.sqlite%"),
+            ("sqlite:a%+1.sqlite", "a%+1.sqlite"),
+            // Bytes that are not UTF-8 become the replacement character.
+            ("sqlite:a%ff.sqlite", "a\u{fffd}.sqlite"),
+        ] {
+            let parsed = url_options(url).unwrap();
+            assert_eq!(parsed.filename, Path::new(file), "{url}");
+            assert!(!parsed.in_memory, "{url}");
+        }
+    }
+
+    #[test]
     fn framework_pragma_options_are_removed_before_parsing() {
         for url in [
             "sqlite:a.sqlite?journal_mode=wal",
@@ -386,7 +482,7 @@ mod tests {
             "sqlite://a.sqlite?mode=rwc&journal_mode=wal&cache=shared",
         ] {
             let options = url_options(url).unwrap();
-            assert_eq!(options.get_filename(), Path::new("a.sqlite"), "{url}");
+            assert_eq!(options.filename, Path::new("a.sqlite"), "{url}");
         }
         // A URL without them is parsed as it is, and a bad one fails without echoing itself.
         assert!(url_options("sqlite:b.sqlite?mode=rwc").is_ok());

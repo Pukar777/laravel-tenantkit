@@ -1,7 +1,6 @@
 //! The PostgreSQL provisioner: one database per tenant, created through an admin connection.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, Driver};
+use laravel::db::{AssertSqlSafe, Connection, Driver};
 use laravel_database::db::identifier;
 
 use super::{DropConfirmation, Provisioner, require_confirmation};
@@ -25,14 +24,14 @@ const EXISTS_SQL: &str = "SELECT 1 FROM pg_database WHERE datname = $1";
 /// would reach the central database, never directly.
 #[derive(Debug)]
 pub struct PostgresProvisioner {
-    admin: AnyConnection,
+    admin: Connection,
 }
 
 impl PostgresProvisioner {
     /// A provisioner that runs its statements on `admin`.
     ///
     /// `admin` must be an on-demand handle (`DatabaseManager::connect`, whose
-    /// [`name`](AnyConnection::name) is `on-demand`), never a registered connection such as the
+    /// [`name`](Connection::name) is `on-demand`), never a registered connection such as the
     /// central one: a registered handle joins a transaction that is open on its connection, where
     /// `CREATE DATABASE` and `DROP DATABASE` cannot run. The admin credentials therefore live in
     /// their own connection configuration. The handle is also opted out of ambient transactions
@@ -43,7 +42,7 @@ impl PostgresProvisioner {
     /// # Errors
     ///
     /// [`TenancyError::Config`] when `admin` is a registered connection or not PostgreSQL.
-    pub fn new(admin: AnyConnection) -> Result<Self, TenancyError> {
+    pub fn new(admin: Connection) -> Result<Self, TenancyError> {
         Ok(Self {
             admin: require_pg_admin(admin)?,
         })

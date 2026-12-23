@@ -9,8 +9,8 @@ use std::path::Path;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
 
-use laravel::config::database::{ConnectionConfig, Source};
-use laravel::db::{AnyConnection, Driver};
+use laravel::config::database::{ConnectionConfig, Host, Source};
+use laravel::db::{Connection, Driver};
 use laravel::time::ExactDuration;
 use url::Url;
 
@@ -27,9 +27,14 @@ use crate::tenant::Tenant;
 /// PostgreSQL's default port, for the fingerprint when the URL names none.
 const PG_DEFAULT_PORT: u16 = 5432;
 
-/// Query parameters that sqlx reads and that override the URL's own parts. `dbname` would
-/// redirect a tenant to another database, so it is always removed; the others only change what
-/// the fingerprint must describe.
+/// The user the framework connects as when a PostgreSQL URL names none
+/// (`laravel-rust-core` 0.5.0, `config/database.rs`, `PostgresOptions::new`). It reads no
+/// `PGUSER`.
+const PG_DEFAULT_USER: &str = "postgres";
+
+/// The framework reads some query parameters over the URL's own parts. `dbname` would redirect
+/// a tenant to another database, so it is always removed; the others only change what the
+/// fingerprint must describe.
 const PG_DBNAME_PARAMETER: &str = "dbname";
 
 /// Builds the connection target of each tenant from the template connection: a rewritten URL
@@ -87,9 +92,10 @@ impl TemplateTargets {
     ///
     /// # Errors
     ///
-    /// [`TenancyError::Config`] when a PostgreSQL template is not configured with a URL (typed
-    /// native options expose no password, so no fingerprint can be built from them) or the URL
-    /// is not a usable `postgres://` URL, or a SQLite URL is not valid;
+    /// [`TenancyError::Config`] when a PostgreSQL template is not configured with a URL (a
+    /// tenant's connection is the template URL with another database), or the URL is not a
+    /// usable `postgres://` URL, or a SQLite URL is not valid, or a `read` or `write` endpoint
+    /// of the connection is a URL (tenantkit cannot tell which database it reaches);
     /// [`TenancyError::Registry`] when the tenant directory cannot be prepared or is the
     /// directory of the SQLite template's own file (a tenant could then resolve to the central
     /// database); [`TenancyError::Unsupported`] for MySQL and MariaDB.
@@ -97,7 +103,7 @@ impl TemplateTargets {
     /// A tenant whose target would equal the template's own database or file is refused later,
     /// by [`target`](TargetResolver::target), with [`TenancyError::Registry`].
     pub fn new(
-        template: &AnyConnection,
+        template: &Connection,
         config: &TenancyConfig,
         sqlite_dir: &Path,
         base_path: &Path,
@@ -116,14 +122,19 @@ impl TemplateTargets {
     ///
     /// # Errors
     ///
-    /// The errors of [`new`](Self::new), also for the central connection.
+    /// The errors of [`new`](Self::new), also for the central connection, and
+    /// [`TenancyError::Config`] when a PostgreSQL central connection's settings cannot be read
+    /// (typed options in a build without the `postgres` feature).
     pub fn with_central(
-        template: &AnyConnection,
-        central: Option<&AnyConnection>,
+        template: &Connection,
+        central: Option<&Connection>,
         config: &TenancyConfig,
         sqlite_dir: &Path,
         base_path: &Path,
     ) -> Result<Self, TenancyError> {
+        for connection in std::iter::once(template).chain(central) {
+            refuse_url_endpoints(connection)?;
+        }
         let central = central.map(|connection| CentralSource {
             driver: connection.driver(),
             source: &connection.configuration().source,
@@ -198,6 +209,25 @@ impl TemplateTargets {
     }
 }
 
+/// Refuses a connection with a `read` or `write` endpoint given as a URL. The framework then
+/// connects with that URL instead of the source (`laravel-rust-database` 0.5.0, `db/pools.rs`,
+/// `shuffled_targets`), so comparing tenants with the source would describe the wrong database.
+/// A host address keeps the source's database and is allowed. The text echoes no URL.
+fn refuse_url_endpoints(connection: &Connection) -> Result<(), TenancyError> {
+    let config = connection.configuration();
+    let has_url = [&config.write, &config.read]
+        .into_iter()
+        .flatten()
+        .flat_map(|endpoint| &endpoint.hosts)
+        .any(|host| matches!(host, Host::Url(_)));
+    if has_url {
+        return Err(TenancyError::Config(
+            "the template or central connection has a read or write endpoint given as a URL; use host addresses (host or host:port) there, or remove the endpoint".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn postgres_kind(source: &Source, central: Option<&Source>) -> Result<Kind, TenancyError> {
     let Source::Url(url) = source else {
         return Err(TenancyError::Config(
@@ -206,11 +236,9 @@ fn postgres_kind(source: &Source, central: Option<&Source>) -> Result<Kind, Tena
     };
     // Fail at construction, not at the first request, when the URL cannot serve as a template.
     pg_target_parts(url, "tenant_probe")?;
-    let mut central_databases = vec![pg_template_database(url)?];
-    if let Some(database) = central.map(pg_source_database).transpose()?.flatten()
-        && !central_databases.contains(&database)
-    {
-        central_databases.push(database);
+    let mut central_databases = pg_url_databases(url)?;
+    if let Some(source) = central {
+        central_databases.extend(pg_source_databases(source)?);
     }
     Ok(Kind::Postgres {
         template_url: url.clone(),
@@ -218,19 +246,22 @@ fn postgres_kind(source: &Source, central: Option<&Source>) -> Result<Kind, Tena
     })
 }
 
-/// The database a PostgreSQL source points at, as sqlx resolves it. A source that is not
-/// PostgreSQL has none.
-fn pg_source_database(source: &Source) -> Result<Option<String>, TenancyError> {
+/// The databases no tenant may reach through the source of a PostgreSQL connection, as the
+/// framework resolves it. A source this build cannot read is refused: it is not known to name
+/// another database. That happens when an application enables the framework's PostgreSQL driver
+/// without tenantkit's `postgres` feature and gives typed options.
+fn pg_source_databases(source: &Source) -> Result<Vec<String>, TenancyError> {
     match source {
-        Source::Url(url) => pg_template_database(url).map(Some),
+        Source::Url(url) => pg_url_databases(url),
         #[cfg(feature = "postgres")]
-        Source::Postgres(options) => Ok(Some(
-            options
-                .get_database()
-                .unwrap_or_else(|| options.get_username())
-                .to_owned(),
+        Source::Postgres(options) => {
+            // Without a database name the server uses the user name.
+            let database = options.database.as_deref().filter(|name| !name.is_empty());
+            Ok(vec![database.unwrap_or(&options.username).to_owned()])
+        }
+        _ => Err(TenancyError::Config(
+            "the central connection's settings cannot be read, so its database is unknown; enable the tenantkit `postgres` feature, or configure the central connection with a URL".to_owned(),
         )),
-        _ => Ok(None),
     }
 }
 
@@ -271,7 +302,7 @@ struct PgParts {
 
 /// The template URL with its database replaced by `database`: user, password, host, port and
 /// query (for example `sslmode`) are kept, except a `dbname` parameter, which is removed because
-/// sqlx lets it override the path.
+/// the framework lets it override the path.
 ///
 /// # Errors
 ///
@@ -330,34 +361,59 @@ fn credentials_key(user: &str, password: &str) -> String {
     format!("{}:{user}{}:{password}", user.len(), password.len())
 }
 
-/// The database the template URL points at, as sqlx resolves it: the last `dbname` parameter,
-/// else the path, else the user name.
+/// The database a PostgreSQL URL points at, as the framework and the server resolve it
+/// (`laravel-rust-database` 0.5.0, `db/driver/options.rs`, `parse_postgres_url`): the last
+/// `dbname` parameter, else the path; an empty name means the user name, which is the last
+/// `user` parameter, else the URL's user, else `postgres`.
 fn pg_template_database(template_url: &str) -> Result<String, TenancyError> {
     let url = parse_pg_url(template_url)?;
     let overrides = PgOverrides::read(&url);
-    if let Some(database) = overrides.dbname {
+    let database = overrides.dbname.unwrap_or_else(|| pg_path_database(&url));
+    if !database.is_empty() {
         return Ok(database);
     }
-    let path = percent_decode(url.path().trim_start_matches('/'));
-    if !path.is_empty() {
-        return Ok(path);
-    }
-    Ok(overrides
-        .user
-        .unwrap_or_else(|| percent_decode(url.username())))
+    Ok(overrides.user.unwrap_or_else(|| pg_url_user(&url)))
 }
 
-/// Decodes `%XX` escapes (invalid escapes are kept as they are).
-fn percent_decode(text: &str) -> String {
+/// The databases no tenant may reach through a PostgreSQL URL: the one it points at and, when
+/// an empty `dbname` hides the path's database, that one too (refusing more is safe).
+fn pg_url_databases(url: &str) -> Result<Vec<String>, TenancyError> {
+    let mut databases = vec![pg_template_database(url)?];
+    let parsed = parse_pg_url(url)?;
+    let hidden = PgOverrides::read(&parsed)
+        .dbname
+        .is_some_and(|name| name.is_empty());
+    let path = pg_path_database(&parsed);
+    if hidden && !path.is_empty() {
+        databases.push(path);
+    }
+    Ok(databases)
+}
+
+fn pg_path_database(url: &Url) -> String {
+    percent_decode(url.path().trim_start_matches('/'))
+}
+
+fn pg_url_user(url: &Url) -> String {
+    if url.username().is_empty() {
+        PG_DEFAULT_USER.to_owned()
+    } else {
+        percent_decode(url.username())
+    }
+}
+
+/// Decodes `%XX` escapes as the framework does: invalid escapes are kept as they are, and bytes
+/// that are not UTF-8 become the replacement character.
+pub(super) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
+    let hex = |byte: u8| char::from(byte).to_digit(16);
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         let decoded = (bytes[index] == b'%')
             .then(|| bytes.get(index + 1..index + 3))
             .flatten()
-            .and_then(|pair| std::str::from_utf8(pair).ok())
-            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+            .and_then(|pair| u8::try_from(hex(pair[0])? * 16 + hex(pair[1])?).ok());
         match decoded {
             Some(byte) => {
                 out.push(byte);
@@ -372,7 +428,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The query parameters that override the URL's own parts (sqlx honours the last one).
+/// The query parameters that override the URL's own parts (the last one wins).
 #[derive(Default)]
 struct PgOverrides {
     dbname: Option<String>,
@@ -387,12 +443,7 @@ impl PgOverrides {
         let mut found = Self::default();
         for (key, value) in url.query_pairs() {
             match &*key {
-                // An empty `dbname` is skipped. Accepted M1 limit: SQLx forwards an empty value
-                // and the server then uses the user name, so `?dbname=x&dbname=` with a user
-                // named like a tenant database is not modelled.
-                PG_DBNAME_PARAMETER if !value.is_empty() => {
-                    found.dbname = Some(value.into_owned());
-                }
+                PG_DBNAME_PARAMETER => found.dbname = Some(value.into_owned()),
                 "host" => found.host = Some(value.into_owned()),
                 "port" => found.port = value.parse().ok().or(found.port),
                 "user" => found.user = Some(value.into_owned()),
@@ -472,7 +523,7 @@ fn sqlite_target(
     central_files: &[PathBuf],
     id: &TenantId,
 ) -> Result<TenantTarget, TenancyError> {
-    use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+    use laravel::config::database::SqliteOptions;
 
     let path = crate::util::contained_path(directory, &naming::sqlite_file_name(id))?;
     if central_files
@@ -481,7 +532,7 @@ fn sqlite_target(
     {
         return Err(central_collision());
     }
-    let options = SqliteConnectOptions::new()
+    let options = SqliteOptions::new()
         .filename(&path)
         .create_if_missing(false);
     Ok(TenantTarget {

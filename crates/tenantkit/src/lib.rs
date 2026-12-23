@@ -1,7 +1,7 @@
 //! # tenantkit
 //!
 //! Multi-tenancy for [Laravel Rust](https://github.com/laravel/rust-framework) applications
-//! (`laravel-rust` 0.2.x): one database per tenant, tenants identified by host, tenant code run
+//! (`laravel-rust` 0.5.x): one database per tenant, tenants identified by host, tenant code run
 //! in an explicit scope.
 //!
 //! **Status: an early 0.1 release.** It isolates tenant *databases* on PostgreSQL 13 or newer
@@ -39,7 +39,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+//! laravel-rust = { version = "0.5", features = ["database-sqlite"] }
 //! laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
 //! ```
 //!

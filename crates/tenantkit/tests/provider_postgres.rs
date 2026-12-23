@@ -4,9 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use laravel::Application;
-use laravel::config::database::ConnectionConfig;
+use laravel::config::database::{ConnectionConfig, PostgresOptions};
 use laravel::db::Migrations;
-use laravel::db::sqlx::postgres::PgConnectOptions;
 use tenantkit::{
     BootCheckError, MigrationLock, Provisioner, Provisioning, TemplateTargets, Tenancy,
     TenancyError, TenancyServiceProvider, TenantMigrator,
@@ -68,7 +67,7 @@ async fn boot_fails_for_a_postgres_template_without_a_url(_app: Application) {
         .with_config(|config, _| {
             config.database.connections.insert(
                 "pg".to_owned(),
-                ConnectionConfig::postgres(PgConnectOptions::new().host("127.0.0.1")),
+                ConnectionConfig::postgres(PostgresOptions::new().host("127.0.0.1")),
             );
         })
         .create();

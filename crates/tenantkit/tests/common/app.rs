@@ -125,9 +125,9 @@ pub async fn ready_but_unmigrated(id: &str, domains: &[&str]) -> Tenant {
 /// Whether the SQLite file at `path` has a table called `table`.
 pub async fn file_has_table(path: &Path, table: &str) -> bool {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+    use laravel::config::database::SqliteOptions;
 
-    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let options = SqliteOptions::new().filename(path).read_only(true);
     let connection = laravel::db::manager()
         .connect(ConnectionConfig::sqlite(options))
         .unwrap();
