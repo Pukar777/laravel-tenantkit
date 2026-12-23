@@ -32,3 +32,11 @@ Depends on: M2-10 (committed). **This brief is a draft: the planner refines it b
 
 ## Out of scope
 Publishing, tagging, pushing, M3 work.
+
+## Added 2026-12-23 (from M2-02)
+laravel-rust 0.5 serves only HTTP/1 (`laravel-rust-0.5.0/src/foundation/connections.rs:79`). The HTTP/2 `:authority` text in `identify.rs:64`, `resolve/host.rs:76` and `docs/limits-and-operations.md:83` must say:
+- the framework's own server never speaks HTTP/2;
+- the `:authority` check applies only when something in front of the app delivers an HTTP/2 request, for example an app-provided server;
+- behind an HTTP/2 proxy, the app sees HTTP/1.1 from the proxy.
+
+Keep the check itself. Also, the testbed cannot bind port 55432 on this machine while another project's PostgreSQL holds it. The M2-02 wrapper remaps the port to 55433; consider making the testbed port configurable in M2-10.
