@@ -1,8 +1,8 @@
 [package]
 name = "laravel-tenantkit"
-description = "Database-per-tenant multi-tenancy for Laravel Rust applications: tenant identification by host, explicit tenant scope, provisioning and tenant migrations. Early release: PostgreSQL and SQLite only."
+description = "Multi-tenancy for Laravel Rust that your coding agent can set up safely: a version-matched agent skill, a fail-closed tenant scope, and boot checks that stop unsafe setups with named errors. Database-per-tenant, host identification, provisioning and tenant migrations."
 readme = "README.md"
-keywords = ["laravel", "multi-tenancy", "tenant", "saas", "database"]
+keywords = ["laravel", "multi-tenancy", "saas", "ai-agents", "database"]
 categories = ["web-programming", "database"]
 documentation = "https://docs.rs/laravel-tenantkit"
 version.workspace = true

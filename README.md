@@ -1,6 +1,8 @@
 # tenantkit
 
-tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.5.x) applications. Version 0.1 isolates tenants with one database per tenant. The package is `laravel-tenantkit`; you import it as `tenantkit`.
+**Multi-tenancy for Laravel Rust, built for coding agents.** Your agent works from a version-matched tenantkit skill instead of guessing the API. tenantkit fails closed: code that runs with no tenant gets an error, never the central database. An unsafe setup stops the app at boot with a named error, and the [configuration guide](crates/tenantkit/docs/configuration.md#boot-errors) gives the fix for each one, so your agent catches its own mistakes before your users do.
+
+tenantkit is a multi-tenancy toolkit for Laravel Rust (`laravel-rust` 0.5.x) applications. It isolates tenants with one database per tenant. The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
 > **Early release:** version 0.1.0 is the first release. It has not run in production. Do not use it for data you cannot lose or expose.
 

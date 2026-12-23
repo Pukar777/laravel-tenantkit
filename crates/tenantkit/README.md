@@ -1,5 +1,7 @@
 # tenantkit
 
+**Multi-tenancy for Laravel Rust, built for coding agents.** Your agent works from a version-matched tenantkit skill instead of guessing the API. tenantkit fails closed: code that runs with no tenant gets an error, never the central database. An unsafe setup stops the app at boot with a named error, and the [configuration guide](docs/configuration.md#boot-errors) gives the fix for each one, so your agent catches its own mistakes before your users do.
+
 Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.5.x). The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
 tenantkit 0.1 is an early release. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it.
