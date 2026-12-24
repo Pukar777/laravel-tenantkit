@@ -42,3 +42,12 @@ SEC-09 (route split), SEC-10 (no stale `ready`), INV-1.
 
 ## Out of scope
 The domain gate (M2-09), the tenant cache store for apps (M4), commits.
+
+## Added 2026-12-24 (from the M2-07 review)
+1. **Route squatting (required).** The path resolver reads the first segment of every identified request. A tenant whose id equals a route segment, for example `projects`, therefore makes `/projects/...` return 400 for every other tenant.
+   - Read the segment only when the matched route's pattern starts with `/{tenant}`. The relevant API is `Request::current_route()` (`laravel-rust-http-0.5.0/src/routing/request.rs:46`) and `CurrentRoute::uri()` (`routing/table.rs:96-99`); `WithCurrentRoute` is built at `table.rs:837-841`. Confirm that route middleware sees it.
+   - Keep parsing the raw segment, with no percent-decoding.
+   - Test: `a_tenant_named_like_a_route_segment_does_not_break_that_route_for_others`.
+2. **Optional: deleted-tenant probing.** In `ResolverChain::find`, drop untrusted matches whose status is `Deleted` before `agree()`, so that a deleted tenant looks unknown everywhere.
+3. **Optional wording.** When `require_service::<Identification>` fails in a gated app, the error shows up as `MiddlewareServiceUnavailable`, and that text names `TENANCY_CENTRAL_DOMAINS` as the usual cause. Make the text accurate for an invalid resolver name.
+4. **`tenant_only`** must come after `identify_tenant` on gated routes (M2-07 decision 2).
