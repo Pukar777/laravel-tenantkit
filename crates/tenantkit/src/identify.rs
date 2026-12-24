@@ -4,7 +4,8 @@
 //!
 //! 1. A host that does not normalise is `TenantNotFound`, never central.
 //! 2. Only an **exact** central host is [`Identified::Central`].
-//! 3. Every other host goes through the chain; no match is `TenantNotFound`, never central.
+//! 3. Every other host goes through the chain; no match is `TenantNotFound`, never central. The
+//!    chain authorizes a claim of an untrusted source before it returns it.
 //! 4. The status gate: only a `ready` tenant is served.
 
 use std::sync::Arc;
@@ -25,7 +26,7 @@ pub enum Identified {
     Tenant(Arc<Tenant>),
 }
 
-/// Identifies the tenant of an HTTP request from its host.
+/// Identifies the tenant of an HTTP request.
 ///
 /// # Fails closed
 ///
@@ -36,9 +37,12 @@ pub enum Identified {
 /// is a 503 and its handler never runs. A failing lookup is an error, never "not found" and
 /// never central.
 ///
-/// What it does not do: it identifies by host only (no header, path or token), and it does not
-/// know whether a route should be central or tenant: 0.1 has no route-level central or tenant
-/// middleware, so a central route reached on a tenant host runs in that tenant's scope.
+/// A central host never names a tenant, so a header or a path sent to a central host is
+/// ignored: the request is central.
+///
+/// What it does not do: it identifies no token, and it does not know whether a route should be
+/// central or tenant: 0.1 has no route-level central or tenant middleware, so a central route
+/// reached on a tenant host runs in that tenant's scope.
 #[derive(Debug)]
 pub struct Identification {
     chain: ResolverChain,
@@ -64,8 +68,13 @@ impl Identification {
     ///   repeated `Host` header, a `Host` that disagrees with the URI authority or HTTP/2
     ///   `:authority`, or more than one `X-Forwarded-Host` value), checked before anything
     ///   else; or the resolvers disagree.
-    /// * Every other resolver error, unchanged.
-    pub async fn identify(&self, request: &Request) -> Result<Identified, TenancyError> {
+    /// * [`TenancyError::Unauthenticated`] (401) and [`TenancyError::Forbidden`] (403): the
+    ///   [`Authorizer`](crate::Authorizer) did not allow the claimed tenant.
+    /// * Every other resolver or authorizer error, unchanged.
+    ///
+    /// The authorizer runs in the context of the caller, so call this in central context, as
+    /// [`identify_tenant`](crate::identify_tenant) does.
+    pub async fn identify(&self, request: &mut Request) -> Result<Identified, TenancyError> {
         if host_is_ambiguous(request) {
             return Err(TenancyError::AmbiguousTenant {
                 sources: vec!["host header", "uri authority"],
@@ -170,7 +179,10 @@ mod tests {
     }
 
     async fn identify(behaviour: Behaviour, host: &str) -> Result<Identified, TenancyError> {
-        identification(behaviour).0.identify(&request(host)).await
+        identification(behaviour)
+            .0
+            .identify(&mut request(host))
+            .await
     }
 
     fn ready(id: &'static str) -> Behaviour {
@@ -181,7 +193,7 @@ mod tests {
     async fn exact_central_host_is_central_without_running_the_chain() {
         let (identification, calls) = identification(Behaviour::Panics);
         for host in ["app.test", "APP.test", "app.test:8000", "app.test."] {
-            let outcome = identification.identify(&request(host)).await;
+            let outcome = identification.identify(&mut request(host)).await;
             assert!(
                 matches!(outcome, Ok(Identified::Central)),
                 "{host}: {outcome:?}"
@@ -209,7 +221,7 @@ mod tests {
             without_host(),
         ];
         requests.push(request("app.test.."));
-        for request in &requests {
+        for request in &mut requests {
             let outcome = identification.identify(request).await;
             assert!(
                 matches!(outcome, Err(TenancyError::TenantNotFound)),
@@ -232,7 +244,7 @@ mod tests {
         ] {
             let outcome = identification(Behaviour::Nothing)
                 .0
-                .identify(&request(host))
+                .identify(&mut request(host))
                 .await;
             assert!(
                 matches!(outcome, Err(TenancyError::TenantNotFound)),
@@ -335,7 +347,7 @@ mod tests {
         // an untrusted peer before any middleware runs; see tests/identification.rs).
         let (identification, _) = identification(ready("acme"));
         let outcome = identification
-            .identify(&forwarded("evil.test", "app.test"))
+            .identify(&mut forwarded("evil.test", "app.test"))
             .await;
         assert!(matches!(outcome, Ok(Identified::Central)), "{outcome:?}");
     }
@@ -343,14 +355,14 @@ mod tests {
     #[tokio::test]
     async fn an_ambiguous_host_is_400_before_any_resolver_or_central_check() {
         let (identification, calls) = identification(ready("acme"));
-        for request in [
+        for mut request in [
             raw("/", &["acme.app.test", "app.test"]),
             raw("http://acme.app.test/", &["app.test"]),
             raw("http://app.test/", &["acme.app.test"]),
             forwarded("app.test", "evil.app.test, acme.app.test"),
             forwarded_lines("app.test", &["evil.app.test", "acme.app.test"]),
         ] {
-            let outcome = identification.identify(&request).await;
+            let outcome = identification.identify(&mut request).await;
             assert!(
                 matches!(outcome, Err(TenancyError::AmbiguousTenant { .. })),
                 "{outcome:?}"

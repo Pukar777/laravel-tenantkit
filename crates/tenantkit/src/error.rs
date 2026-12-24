@@ -71,6 +71,18 @@ pub enum TenancyError {
         sources: Vec<&'static str>,
     },
 
+    /// A tenant claimed by an untrusted source (a header or a path) and the
+    /// [`Authorizer`](crate::Authorizer) found nobody logged in (401). The text is generic.
+    #[error("unauthenticated")]
+    #[status(401)]
+    Unauthenticated,
+
+    /// The [`Authorizer`](crate::Authorizer) denied the request for this tenant (403). The text
+    /// is generic.
+    #[error("forbidden")]
+    #[status(403)]
+    Forbidden,
+
     /// A tenant with this id already exists (409).
     #[error("tenant already exists")]
     #[status(409)]
@@ -254,6 +266,17 @@ pub enum BootCheckError {
     )]
     CentralDomainsMissing,
 
+    /// Identification needs an [`Authorizer`](crate::Authorizer) and none is registered: an
+    /// untrusted resolver (header or path) is configured, or trusted resolutions are to be
+    /// authorized. `resolvers` names the untrusted resolvers and can be empty in the second case.
+    #[error(
+        "no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one)"
+    )]
+    AuthorizerMissing {
+        /// Names of the untrusted resolvers.
+        resolvers: Vec<String>,
+    },
+
     /// The identification middleware is installed but a service it needs cannot be built.
     #[error(
         "the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, \"Boot errors\")"
@@ -300,6 +323,8 @@ mod tests {
                 },
                 400,
             ),
+            (TenancyError::Unauthenticated, 401),
+            (TenancyError::Forbidden, 403),
             (TenancyError::AlreadyExists, 409),
             (TenancyError::DomainTaken, 409),
             (TenancyError::Conflict, 409),
@@ -337,6 +362,8 @@ mod tests {
                 sources: vec!["subdomain", "domain"],
             }
             .to_string(),
+            TenancyError::Unauthenticated.to_string(),
+            TenancyError::Forbidden.to_string(),
             TenancyError::AlreadyExists.to_string(),
             TenancyError::DomainTaken.to_string(),
             TenancyError::Conflict.to_string(),
@@ -399,7 +426,8 @@ mod tests {
         ));
     }
 
-    const ALL: [&str; 10] = [
+    const ALL: [&str; 11] = [
+        "AuthorizerMissing",
         "CacheConnectionNotCentral",
         "CacheLockConnectionNotCentral",
         "CentralConnectionMissing",
@@ -427,6 +455,7 @@ mod tests {
             }
             BootCheckError::TemplateConnectionUnusable { .. } => "TemplateConnectionUnusable",
             BootCheckError::CentralDomainsMissing => "CentralDomainsMissing",
+            BootCheckError::AuthorizerMissing { .. } => "AuthorizerMissing",
             BootCheckError::MiddlewareServiceUnavailable { .. } => "MiddlewareServiceUnavailable",
         }
     }
@@ -496,6 +525,16 @@ mod tests {
             (
                 BootCheckError::MiddlewareServiceUnavailable { service: "svc" },
                 &["TENANCY_CENTRAL_DOMAINS", "configuration.md"],
+            ),
+            (
+                BootCheckError::AuthorizerMissing {
+                    resolvers: vec!["header".into()],
+                },
+                &[
+                    "header",
+                    "TenancyServiceProvider::authorizer",
+                    "TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV",
+                ],
             ),
         ]
     }

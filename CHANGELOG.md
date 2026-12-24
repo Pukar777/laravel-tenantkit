@@ -13,11 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** tenant and central migrations take `&mut laravel::db::Transaction<'_>`, following the framework's 0.3 database API.
 - On laravel-rust 0.5, tenant SQLite files open with the framework's defaults: WAL and `synchronous=NORMAL`. A power loss can lose the last commits.
 - A tenant status change runs inside a transaction, so the framework's lost-connection retry cannot turn a committed change into a false conflict.
+- **Breaking:** `Identification::identify` and `ResolverChain::resolve` take `&mut Request`.
+- **Breaking:** `BootInputs` has three new fields (`untrusted_resolvers`, `authorizer`, `authorize_trusted`) and `TenancyConfig` one (`allow_unauthorized_untrusted_resolvers_in_dev`), so code that builds either with a struct literal must set them.
+- **Breaking:** `TenancyError`, `BootCheckError` and `BootWarning` have new variants, which matters to a `match` without a wildcard arm.
+- When several resolvers name the same tenant, the chain keeps the record of the first trusted one.
 
 ### Added
 
 - Boot refuses a central or template connection whose write or read endpoint is a URL, for example from `DB_WRITE_URL`. Such an endpoint points somewhere tenantkit's target checks cannot see.
 - Boot refuses a separate central connection that tenantkit cannot inspect. For example, typed PostgreSQL options while tenantkit's `postgres` feature is off. Before, it was treated as a different database.
+- Header and path identification: `HeaderResolver` (`X-Tenant` by convention) and `PathResolver` (`/{tenant}/...`), behind an `Authorizer` that must allow the claim before the tenant's scope is entered. `TenancyServiceProvider` gains `header_resolver`, `path_resolver`, `authorizer` and `authorize_trusted_resolutions`. Such an application attaches `identify_tenant` to its tenant routes, after authentication; no global middleware is installed.
+- `ResolverChain::builder()` with resolver priorities.
+- `TenancyError::Unauthenticated` (401) and `TenancyError::Forbidden` (403).
+- Boot refuses header or path resolvers without an authorizer (`AuthorizerMissing`). `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` lifts that in `local` and `testing` only.
 - `limits-and-operations.md` explains laravel-rust 0.5's retry after a lost connection. tenantkit's own writes are never applied twice. An app's tenant writes outside a transaction can be applied twice, so protect them with a unique index.
 
 ## [0.1.0] - 2026-12-11

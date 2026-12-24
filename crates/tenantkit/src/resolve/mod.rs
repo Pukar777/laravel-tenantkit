@@ -1,34 +1,43 @@
 //! Tenant resolvers: how an HTTP request becomes a tenant.
 //!
-//! 0.1 resolves by **host only**, and every resolver here is *trusted*: the host comes from
+//! The host resolvers are *trusted*: the host comes from
 //! [`Request::host`](laravel::http::Request::host), which the framework derives from the `Host`
-//! header (and from the `X-Forwarded-Host` of a configured trusted proxy, never otherwise).
+//! header (and from the `X-Forwarded-Host` of a configured trusted proxy, never otherwise). The
+//! header and path resolvers are *untrusted*: the client writes them, so the chain takes them
+//! only with an [`Authorizer`](crate::Authorizer).
 //!
 //! * [`normalize_host`] turns a raw host into a [`DomainName`] or nothing.
 //! * [`HostPolicy`] says which hosts are central and which label is a tenant label.
-//! * [`SubdomainResolver`] and [`DomainResolver`] look a tenant up in the central registry.
-//! * [`ResolverChain`] runs resolvers in order, in [`ChainMode::Strict`] or
-//!   [`ChainMode::FirstMatch`] mode.
+//! * [`SubdomainResolver`], [`DomainResolver`], [`HeaderResolver`] and [`PathResolver`] look a
+//!   tenant up in the central registry.
+//! * [`ResolverChain`] runs resolvers by priority, in [`ChainMode::Strict`] or
+//!   [`ChainMode::FirstMatch`] mode, and asks the authorizer. [`ResolverChainBuilder`] builds it.
 //!
 //! None of them decides what a status means or falls back to central: that is the job of
 //! [`Identification`](crate::Identification).
 
+mod builder;
 mod chain;
 mod host;
 
 cfg_db! {
     mod domain;
+    mod header;
+    mod path;
     mod subdomain;
 }
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub use builder::ResolverChainBuilder;
 pub use chain::{ChainMode, ResolverChain};
 pub use host::normalize_host;
 pub(crate) use host::{host_is_ambiguous, request_host};
 
 cfg_db! {
     pub use domain::DomainResolver;
+    pub use header::HeaderResolver;
+    pub use path::PathResolver;
     pub use subdomain::SubdomainResolver;
 }
 
@@ -52,8 +61,8 @@ pub trait Resolver: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
     /// Whether the source cannot be forged by the client. Host-derived resolvers return `true`;
-    /// header and token resolvers return `false` and need an authorizer gate, which
-    /// [`ResolverChain::try_new`] does not offer in 0.1.
+    /// header, path and token resolvers return `false`, and a chain takes them only with an
+    /// [`Authorizer`](crate::Authorizer) ([`ResolverChain::builder`]).
     fn trusted(&self) -> bool;
 
     /// The tenant for this request, `Ok(None)` when this resolver does not recognise it, and an
@@ -62,6 +71,26 @@ pub trait Resolver: Send + Sync + 'static {
         &'a self,
         request: &'a laravel::http::Request,
     ) -> BoxFuture<'a, Result<Option<Resolution>, TenancyError>>;
+}
+
+cfg_db! {
+    /// The tenant `id` as the resolver `source` found it, or nothing when there is none.
+    async fn lookup(
+        repo: &dyn crate::repository::TenantRepository,
+        id: crate::id::TenantId,
+        source: &'static str,
+    ) -> Result<Option<Resolution>, TenancyError> {
+        let Some(tenant) = repo.find(&id).await? else {
+            return Ok(None);
+        };
+        // A repository that answers for another tenant must never be served as this one.
+        if tenant.id != id {
+            return Err(TenancyError::Database(
+                "the repository returned a different tenant than the one asked for".to_owned(),
+            ));
+        }
+        Ok(Some(Resolution { tenant, source }))
+    }
 }
 
 /// Which hosts are the application's own (central) hosts.

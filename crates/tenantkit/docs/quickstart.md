@@ -165,7 +165,7 @@ When you add a tenant migration later, run it on every ready tenant with `tenant
 
 ## 6. How a request finds its tenant
 
-The identification middleware looks at the host of every request and nothing else (no header, path or token).
+The identification middleware as this guide sets it up looks at the host of every request and nothing else. To let a header or a path name the tenant too, behind an authorizer, see "Header and path identification" in `configuration.md`; it changes where the middleware goes.
 
 | Host | Result |
 |---|---|

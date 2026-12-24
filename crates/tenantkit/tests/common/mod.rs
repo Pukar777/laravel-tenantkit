@@ -4,6 +4,7 @@
 pub mod app;
 pub mod db;
 pub mod harness;
+pub mod untrusted;
 
 use std::sync::Arc;
 
