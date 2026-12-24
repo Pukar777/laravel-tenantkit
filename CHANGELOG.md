@@ -13,9 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** tenant and central migrations take `&mut laravel::db::Transaction<'_>`, following the framework's 0.3 database API.
 - On laravel-rust 0.5, tenant SQLite files open with the framework's defaults: WAL and `synchronous=NORMAL`. A power loss can lose the last commits.
 - A tenant status change runs inside a transaction, so the framework's lost-connection retry cannot turn a committed change into a false conflict.
+- **Breaking:** a tenant pool that is forgotten, evicted or replaced is now retired. A connection handle kept to it fails instead of answering or reconnecting. Before, it kept working against the old target. Running statements, streams and open transactions still finish on their connection.
+- **Breaking:** on PostgreSQL and MySQL/MariaDB, tenantkit puts a password provider on each tenant connection (not on the central or template connection), so a retired pool cannot log in again. A custom `TargetResolver` can no longer return a `read` or `write` endpoint given as a URL, or settings tenantkit cannot read: `ensure` returns a configuration error.
+- **Breaking:** contracts of the two extension traits. A `TargetResolver` must never return older data from a later call than from an earlier one. A `ConnectionSink` must retire the connections it replaces or removes.
+- A lease counts only for the registration it was taken on. After a replacement or `forget`, an earlier request no longer keeps the new pool from being evicted.
+
+### Fixed
+
+- A concurrent `ensure` holding an older target can no longer replace a newer registration, and a target resolved before `forget` is not registered after it.
+- A changed `sslmode`, TLS file path, `options` or other URL parameter of a PostgreSQL target now replaces the tenant's pool. Before, only the database, host, port, user and password did.
 
 ### Added
 
+- `limits-and-operations.md` says what `forget`, eviction and replacement guarantee for kept handles, and what they do not.
 - Boot refuses a central or template connection whose write or read endpoint is a URL, for example from `DB_WRITE_URL`. Such an endpoint points somewhere tenantkit's target checks cannot see.
 - Boot refuses a separate central connection that tenantkit cannot inspect. For example, typed PostgreSQL options while tenantkit's `postgres` feature is off. Before, it was treated as a different database.
 - `limits-and-operations.md` explains laravel-rust 0.5's retry after a lost connection. tenantkit's own writes are never applied twice. An app's tenant writes outside a transaction can be applied twice, so protect them with a unique index.

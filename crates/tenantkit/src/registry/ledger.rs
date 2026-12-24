@@ -1,10 +1,14 @@
 //! The registry's bookkeeping: which tenants have a registered pool, what each one points at,
-//! how recently it was used, and how much work is in flight on it. Pure data, no I/O.
+//! how recently it was used, how much work is in flight on it, and each tenant's generation.
+//! Pure data, no I/O.
+//!
+//! A registration that leaves the ledger (forgotten, evicted or replaced) is revoked here, so
+//! it is revoked before the caller tells the sink anything.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::fence::Registration;
 use super::fingerprint::Fingerprint;
 use crate::id::TenantId;
 
@@ -12,13 +16,16 @@ struct Entry {
     name: String,
     fingerprint: Fingerprint,
     last_used: u64,
-    /// Shared with every [`Lease`](super::Lease) taken on this entry.
-    in_flight: Arc<AtomicUsize>,
+    /// Shared with every [`Lease`](super::Lease) taken on this entry, and with its login gate.
+    registration: Arc<Registration>,
 }
 
 /// Registered tenant pools. Recency is a monotonically increasing tick, so no LRU crate is needed.
 pub(super) struct Ledger {
     entries: HashMap<TenantId, Entry>,
+    /// How often each tenant was registered or forgotten. Never removed, so a target resolved
+    /// before either is recognised as possibly stale.
+    generations: HashMap<TenantId, u64>,
     tick: u64,
 }
 
@@ -26,6 +33,7 @@ impl Ledger {
     pub(super) fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            generations: HashMap::new(),
             tick: 0,
         }
     }
@@ -48,43 +56,58 @@ impl Ledger {
         self.tick
     }
 
-    /// Marks the entry as just used and returns its in-flight counter.
-    pub(super) fn touch(&mut self, id: &TenantId) -> Option<Arc<AtomicUsize>> {
+    pub(super) fn generation(&self, id: &TenantId) -> u64 {
+        self.generations.get(id).copied().unwrap_or(0)
+    }
+
+    fn bump_generation(&mut self, id: &TenantId) {
+        *self.generations.entry(id.clone()).or_insert(0) += 1;
+    }
+
+    /// Marks the entry as just used and returns its registration.
+    pub(super) fn touch(&mut self, id: &TenantId) -> Option<Arc<Registration>> {
         let tick = self.next_tick();
         let entry = self.entries.get_mut(id)?;
         entry.last_used = tick;
-        Some(Arc::clone(&entry.in_flight))
+        Some(Arc::clone(&entry.registration))
     }
 
-    /// Registers or replaces the entry. A replaced entry keeps its in-flight counter (leases on
-    /// the old pool are still outstanding) and only gets the new name, fingerprint and tick.
-    /// Returns the shared counter.
+    /// Registers or replaces the entry under a new `registration`, bumps the generation, and
+    /// returns the replaced registration, revoked. Its leases do not count for the new one.
     pub(super) fn insert(
         &mut self,
         id: TenantId,
         name: String,
         fingerprint: Fingerprint,
-    ) -> Arc<AtomicUsize> {
+        registration: Arc<Registration>,
+    ) -> Option<Arc<Registration>> {
         let last_used = self.next_tick();
-        let in_flight = self
-            .entries
-            .get(&id)
-            .map_or_else(Arc::default, |entry| Arc::clone(&entry.in_flight));
-        self.entries.insert(
+        self.bump_generation(&id);
+        let replaced = self.entries.insert(
             id,
             Entry {
                 name,
                 fingerprint,
                 last_used,
-                in_flight: Arc::clone(&in_flight),
+                registration,
             },
-        );
-        in_flight
+        )?;
+        replaced.registration.revoke();
+        Some(replaced.registration)
     }
 
-    /// Removes the entry and returns its connection name.
+    /// Removes the entry, revokes its registration and returns its connection name. The
+    /// generation is kept: eviction does not make a target stale.
     pub(super) fn remove(&mut self, id: &TenantId) -> Option<String> {
-        self.entries.remove(id).map(|entry| entry.name)
+        let entry = self.entries.remove(id)?;
+        entry.registration.revoke();
+        Some(entry.name)
+    }
+
+    /// Like [`remove`](Self::remove), and bumps the generation even without an entry.
+    pub(super) fn forget(&mut self, id: &TenantId) -> Option<String> {
+        self.bump_generation(id);
+        self.remove(id)
     }
 
     /// The entries to evict so that at most `capacity` remain: least recently used first, only
@@ -97,7 +120,7 @@ impl Ledger {
         let mut candidates: Vec<(&TenantId, u64)> = self
             .entries
             .iter()
-            .filter(|(id, entry)| *id != protect && entry.in_flight.load(Ordering::Acquire) == 0)
+            .filter(|(id, entry)| *id != protect && entry.registration.in_flight() == 0)
             .map(|(id, entry)| (id, entry.last_used))
             .collect();
         candidates.sort_by_key(|&(_, last_used)| last_used);
@@ -109,10 +132,10 @@ impl Ledger {
     }
 
     #[cfg(test)]
-    fn in_flight(&self, id: &TenantId) -> Option<usize> {
+    pub(super) fn in_flight(&self, id: &TenantId) -> Option<usize> {
         self.entries
             .get(id)
-            .map(|entry| entry.in_flight.load(Ordering::Acquire))
+            .map(|entry| entry.registration.in_flight())
     }
 }
 
@@ -133,15 +156,28 @@ mod tests {
     fn ledger_with(ids: &[&str]) -> Ledger {
         let mut ledger = Ledger::new();
         for value in ids {
-            ledger.insert(id(value), format!("tenant:{value}"), fp(value));
+            insert(&mut ledger, value, fp(value));
         }
         ledger
     }
 
-    fn hold(ledger: &mut Ledger, value: &str) -> Arc<AtomicUsize> {
-        let counter = ledger.touch(&id(value)).unwrap();
-        counter.fetch_add(1, Ordering::AcqRel);
-        counter
+    fn insert(
+        ledger: &mut Ledger,
+        value: &str,
+        fingerprint: Fingerprint,
+    ) -> Option<Arc<Registration>> {
+        ledger.insert(
+            id(value),
+            format!("tenant:{value}"),
+            fingerprint,
+            Arc::default(),
+        )
+    }
+
+    fn hold(ledger: &mut Ledger, value: &str) -> Arc<Registration> {
+        let registration = ledger.touch(&id(value)).unwrap();
+        registration.claim();
+        registration
     }
 
     #[test]
@@ -188,21 +224,32 @@ mod tests {
     }
 
     #[test]
-    fn replace_keeps_a_single_entry_and_resets_nothing_else() {
+    fn replace_keeps_a_single_entry_and_starts_a_new_registration() {
         let mut ledger = ledger_with(&["aaa", "bbb"]);
         let before = hold(&mut ledger, "aaa");
 
-        let after = ledger.insert(id("aaa"), "tenant:aaa".to_owned(), fp("moved"));
+        let replaced = insert(&mut ledger, "aaa", fp("moved")).unwrap();
 
         assert_eq!(ledger.len(), 2);
-        assert!(
-            Arc::ptr_eq(&before, &after),
-            "the in-flight counter is shared"
-        );
-        assert_eq!(ledger.in_flight(&id("aaa")), Some(1));
+        assert!(Arc::ptr_eq(&before, &replaced));
+        let after = ledger.touch(&id("aaa")).unwrap();
+        assert!(!Arc::ptr_eq(&before, &after), "a counter is never shared");
+        assert_eq!(ledger.in_flight(&id("aaa")), Some(0));
+        assert_eq!(before.in_flight(), 1);
         assert_eq!(ledger.get(&id("aaa")), Some(&fp("moved")));
         // The replacement counts as a use: `bbb` is now the oldest.
         assert_eq!(ledger.evictable_overflow(1, &id("zzz")), [id("bbb")]);
+    }
+
+    #[test]
+    fn the_generation_counts_registrations_and_forgets_but_not_evictions() {
+        let mut ledger = ledger_with(&["aaa"]);
+        assert_eq!(ledger.generation(&id("aaa")), 1);
+        ledger.remove(&id("aaa")).unwrap();
+        assert_eq!(ledger.generation(&id("aaa")), 1);
+        assert_eq!(ledger.forget(&id("aaa")), None);
+        assert_eq!(ledger.generation(&id("aaa")), 2);
+        assert_eq!(ledger.generation(&id("bbb")), 0);
     }
 
     #[test]
@@ -230,7 +277,7 @@ mod tests {
         let mut ledger = ledger_with(&["aaa", "bbb", "ccc"]);
         let held = hold(&mut ledger, "aaa");
         assert_eq!(ledger.evictable_overflow(1, &id("ccc")), [id("bbb")]);
-        held.fetch_sub(1, Ordering::AcqRel);
+        held.release();
         assert_eq!(
             ledger.evictable_overflow(1, &id("ccc")),
             [id("bbb"), id("aaa")]

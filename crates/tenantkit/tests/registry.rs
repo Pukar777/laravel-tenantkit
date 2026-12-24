@@ -3,15 +3,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "registry/rotation.rs"]
+mod rotation;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
 use laravel::config::database::{ConnectionConfig, SqliteOptions};
-use laravel::db::{self};
+use laravel::db::{self, Connection};
 use tenantkit::{
     Bootstrapper, CreateTenant, DropConfirmation, Fingerprint, ScopedFuture, TargetResolver,
     TenancyError, Tenant, TenantId, TenantTarget,
@@ -21,6 +23,9 @@ use tokio::sync::Notify;
 use common::db::{create, migrated};
 use common::harness::{Harness, read_marker, seed_file, tenant_migrations};
 use common::tenant;
+use rotation::{
+    READERS, ROTATIONS, Rotation, VersionedTargets, read_while_rotating, served_version,
+};
 
 fn id(value: &str) -> TenantId {
     TenantId::parse(value).unwrap()
@@ -481,7 +486,7 @@ async fn forget_removes_even_when_leased_and_the_next_ensure_re_adds(_app: Appli
         laravel::task::spawn(async move {
             tenancy
                 .run(tenant("acme"), async {
-                    // The handle is taken before the pool is forgotten and keeps working after.
+                    // The handle is taken before the pool is forgotten and is fenced by it.
                     let connection = db::connection("tenant:acme")?;
                     started.notify_one();
                     release.notified().await;
@@ -506,8 +511,11 @@ async fn forget_removes_even_when_leased_and_the_next_ensure_re_adds(_app: Appli
         "forget closes the pools now"
     );
     release.notify_one();
-    let read = in_flight.await.unwrap().unwrap().unwrap();
-    assert_eq!(read, Some(marker("acme")));
+    let read = in_flight.await.unwrap().unwrap();
+    assert!(
+        read.is_err(),
+        "the forgotten handle still answered: {read:?}"
+    );
     assert_eq!(harness.read("acme").await.unwrap(), marker("acme"));
     assert_eq!(harness.sink.adds_of("tenant:acme"), 2);
 }
@@ -541,4 +549,172 @@ async fn run_nested_inside_central_uses_the_tenant_connection(_app: Application)
     // Back in central scope the default is the central connection again, which has no `info`.
     assert_eq!(central_default, "sqlite");
     assert!(after);
+}
+
+/// Two seeded tenant files behind a resolver that a test can switch between them.
+async fn switching_targets(dir: &tempfile::TempDir) -> Arc<SwitchingTargets> {
+    let files = [dir.path().join("one.sqlite"), dir.path().join("two.sqlite")];
+    seed_file(&files[0], "from-file-one").await;
+    seed_file(&files[1], "from-file-two").await;
+    Arc::new(SwitchingTargets {
+        files,
+        active: AtomicUsize::new(0),
+    })
+}
+
+async fn marker_through(handle: &Connection) -> laravel::Result<Option<String>> {
+    handle
+        .query("SELECT marker FROM info")
+        .scalar::<String>()
+        .await
+}
+
+#[laravel::test(app = create)]
+async fn an_in_flight_handle_after_forget_never_reconnects_to_the_old_target(_app: Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let targets = switching_targets(&dir).await;
+    let harness = Harness::with_resolver(4, targets.clone());
+    let lease = harness.registry.ensure(&tenant("acme")).unwrap();
+    let old = db::connection("tenant:acme").unwrap();
+    assert_eq!(
+        marker_through(&old).await.unwrap().as_deref(),
+        Some("from-file-one")
+    );
+
+    harness.registry.forget(&id("acme"));
+
+    assert!(marker_through(&old).await.is_err(), "right after forget");
+    targets.active.store(1, Ordering::SeqCst);
+    assert_eq!(harness.read("acme").await.unwrap(), "from-file-two");
+    assert!(
+        marker_through(&old).await.is_err(),
+        "after the re-registration"
+    );
+    assert!(old.begin().await.is_err(), "no transaction either");
+    let new = db::connection("tenant:acme").unwrap();
+    assert_eq!(
+        marker_through(&new).await.unwrap().as_deref(),
+        Some("from-file-two")
+    );
+    drop(lease);
+}
+
+#[laravel::test(app = create)]
+async fn an_evicted_or_replaced_handle_is_retired(_app: Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let targets = switching_targets(&dir).await;
+    let harness = Harness::with_resolver(1, targets.clone());
+    drop(harness.registry.ensure(&tenant("acme")).unwrap());
+    let replaced = db::connection("tenant:acme").unwrap();
+    assert!(marker_through(&replaced).await.is_ok());
+
+    targets.active.store(1, Ordering::SeqCst);
+    drop(harness.registry.ensure(&tenant("acme")).unwrap());
+
+    assert!(marker_through(&replaced).await.is_err(), "replaced");
+    let evicted = db::connection("tenant:acme").unwrap();
+    assert_eq!(
+        marker_through(&evicted).await.unwrap().as_deref(),
+        Some("from-file-two")
+    );
+
+    drop(harness.registry.ensure(&tenant("beta")).unwrap());
+
+    assert!(!harness.registry.contains(&id("acme")));
+    assert!(marker_through(&evicted).await.is_err(), "evicted");
+}
+
+#[laravel::test(app = create)]
+async fn forget_during_in_flight_work_then_re_ensure_is_consistent(_app: Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let targets = switching_targets(&dir).await;
+    let harness = Harness::with_resolver(1, targets.clone());
+    let [started, probe, probed, resume] = [(); 4].map(|()| Arc::new(Notify::new()));
+    let held = {
+        let tenancy = harness.tenancy.clone();
+        let (started, probe, probed, resume) = (
+            started.clone(),
+            probe.clone(),
+            probed.clone(),
+            resume.clone(),
+        );
+        laravel::task::spawn(async move {
+            tenancy
+                .run(tenant("acme"), async {
+                    started.notify_one();
+                    probe.notified().await;
+                    let forgotten = read_marker().await;
+                    probed.notify_one();
+                    resume.notified().await;
+                    (forgotten, read_marker().await)
+                })
+                .await
+        })
+    };
+    started.notified().await;
+
+    harness.registry.forget(&id("acme"));
+    probe.notify_one();
+    probed.notified().await;
+    targets.active.store(1, Ordering::SeqCst);
+    assert_eq!(harness.read("acme").await.unwrap(), "from-file-two");
+    resume.notify_one();
+    let (forgotten, re_ensured) = held.await.unwrap().unwrap();
+
+    assert!(forgotten.is_err(), "no pool is registered: {forgotten:?}");
+    assert_eq!(re_ensured.unwrap(), "from-file-two");
+    assert_eq!(harness.registry.len(), 1);
+    // The scope has ended: the new registration is idle and can be evicted.
+    harness.read("beta").await.unwrap();
+    assert!(!harness.registry.contains(&id("acme")));
+    assert_eq!(harness.registry.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_rotation_and_ensure_never_serve_the_old_target() {
+    let app = create();
+    app.scope(async || {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("versioned.sqlite");
+        seed_file(&file, "versioned").await;
+        let targets = Arc::new(VersionedTargets {
+            file,
+            source: AtomicU64::new(0),
+            leased: AtomicU64::new(0),
+            resolves: AtomicU64::new(0),
+            overtaken: AtomicUsize::new(0),
+        });
+        let shared = Arc::new(Rotation {
+            harness: Harness::with_resolver(4, targets.clone()),
+            targets: targets.clone(),
+            published: AtomicU64::new(0),
+            highest_served: AtomicU64::new(0),
+            successes: AtomicUsize::new(0),
+        });
+        let readers: Vec<_> = (0..READERS)
+            .map(|_| laravel::task::spawn(read_while_rotating(shared.clone())))
+            .collect();
+
+        for version in 1..=ROTATIONS {
+            targets.source.store(version, Ordering::SeqCst);
+            shared.harness.registry.forget(&id("acme"));
+            shared.published.store(version, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        for reader in readers {
+            reader.await.unwrap();
+        }
+
+        assert!(
+            shared.successes.load(Ordering::SeqCst) > 0,
+            "no read succeeded"
+        );
+        assert!(
+            targets.overtaken.load(Ordering::SeqCst) > 0,
+            "no resolve was late"
+        );
+        let last = served_version(&shared.harness, &targets, ROTATIONS).await;
+        assert_eq!(last, Some(ROTATIONS));
+    })
+    .await;
 }

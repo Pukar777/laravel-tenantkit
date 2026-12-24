@@ -509,8 +509,9 @@ fn postgres_target(
     }
     let parts = pg_target_parts(template_url, &database)?;
     Ok(TenantTarget {
+        fingerprint: Fingerprint::new(parts.descriptor, Some(&parts.credentials))
+            .with_settings(&parts.url),
         config: ConnectionConfig::new(parts.url),
-        fingerprint: Fingerprint::new(parts.descriptor, Some(&parts.credentials)),
     })
 }
 

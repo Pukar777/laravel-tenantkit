@@ -131,8 +131,32 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 - A tenant that is not used for `TENANCY_POOL_IDLE_TIMEOUT` seconds loses its idle connections.
 - If the number of active tenants is larger than the cap, requests still succeed. Pools are closed and reopened as traffic moves between tenants, and each reopen costs a reconnect. Set `TENANCY_EXPECTED_ACTIVE_TENANTS` to get a boot warning (`CapacityBelowExpected`) when the cap is below your expected number.
 - tenantkit does not read the database server's `max_connections`. You tell it with `TENANCY_SERVER_MAX_CONNECTIONS`. If you set it too high, the server runs out of connections under load.
-- A connection's tenant is checked against a fingerprint of its target, so a pool is never reused for a different database. A tenant that resolves to the central database is refused.
+- A connection's tenant is checked against a fingerprint of its target, so a pool is never reused for a different database. A tenant that resolves to the central database is refused. For PostgreSQL the fingerprint covers the whole connection URL (host, port, user, password, database, `sslmode`, the TLS file paths, `options` and every other parameter). TLS files are compared by path: after you replace a file at the same path, call `forget` (see below).
+- A target that was resolved before a newer registration or a `forget` of the same tenant is never registered; it is resolved again. If it keeps changing, the request fails with `connection registry error: the tenant's connection target kept changing while it was resolved`.
+- `laravel-rust` 0.5 ignores a `hostaddr` parameter in the URL: the connection goes to `host`. Do not rely on `hostaddr`.
 - `laravel-rust` 0.5 does not read the `PG*` environment variables (`PGUSER`, `PGDATABASE` and so on) to connect, so put the user and the database in the URL. A URL without a user connects as `postgres`.
+
+### Forgetting, eviction and replacement
+
+`ConnectionRegistry::forget(&id)` removes a tenant's pool. Call it before you drop or replace a tenant's database, and after you change its credentials or a TLS file. A pool is also removed when it is evicted to make room, and replaced when the tenant's target changes. In all three cases the old pool is **retired**:
+
+- A handle you kept (`db::connection("tenant:<id>")`, or a clone of it) fails from then on. It does not reconnect, also not for the framework's retry after a lost connection. Take a handle inside the tenant's scope, use it, and drop it. A task started with `tenancy::spawn` holds no lease, so its tenant's pool can be evicted under it.
+- PostgreSQL and MySQL/MariaDB: the handle cannot take a pooled connection or open a new one, even after `disconnect()`. To do this, tenantkit puts a password provider on each tenant connection. It gives the configured password until the pool is retired. The central and template connections are not touched.
+- SQLite has no login, so one thing gets through: your own code calling `disconnect()` on an old handle opens the old file again. Do not do that.
+- Never call `db::purge` on a tenant connection, or register one yourself under a `tenant:<id>` name, on any database. It detaches the handles already taken from the fence: they keep their idle connections to the old target after `forget`.
+
+What is **not** fenced:
+
+- **Work already on a connection.** A running statement, a stream and an open transaction finish on the old target. The client cannot stop them. After rotating credentials or revoking access, end the tenant's sessions on the database server (on PostgreSQL, `pg_terminate_backend`; dropping a database with `WITH (FORCE)`, as `destroy` does, ends them).
+- **Other processes.** `forget` acts on the process that calls it. Another instance replaces its pool only when it sees a different fingerprint on its next use of the tenant. It does not notice a database that was dropped and created again with the same target. Restart the other instances, or call `forget` in each of them.
+
+Side effects you can see:
+
+- A query that races a rotation or an eviction can fail with a closed-pool or retired-connection error.
+- After a replacement, a request that entered the tenant before it no longer protects the new pool from eviction. Under capacity pressure its next query can fail with `database connection ... isn't defined`.
+- A replacement keeps the framework's connection identity, so a query made by name inside a transaction opened before it stays on the old connection. After `forget` or an eviction the identity is new, and such a query runs outside that transaction, on the new pool.
+
+A custom `TargetResolver` must never go back in time (a later call never returns older data than an earlier one), and its connection settings must be ones tenantkit can fence: no `read` or `write` endpoint given as a URL. A custom `ConnectionSink` must retire what it removes or replaces, which forwarding to the `DatabaseManager` does.
 
 ### How tenant SQLite files are opened
 
@@ -140,7 +164,7 @@ tenantkit gives the framework only the path of a tenant's SQLite file (`SqliteOp
 
 ### A lost connection is retried once
 
-When a connection drops during a query outside a transaction, `laravel-rust` 0.5 reconnects and runs the query once more, writes included. The retry uses the same connection handle, so it reaches the same database, never another tenant's or the central one. Your tenant writes outside a transaction can then be applied twice: protect a write that must not repeat with a unique index, as the framework's upgrade guide says. The same holds for a tenant migration that takes `&Connection`. tenantkit's own writes are not applied twice: tenant and domain rows are inserted in transactions, which are not retried; creating a PostgreSQL database that already exists counts as done; and a drop uses `IF EXISTS`. A status change also runs in a central transaction and is not retried: a lost connection returns an error. If the connection dropped during the commit, the change may have been applied: check with `tenants:list`, and repair a tenant left in `provisioning` as described under "Provisioning". This section is a reading of the framework's and tenantkit's code: SQLite cannot report a lost connection, so no test loses one. A test does check that a status change is made in a transaction.
+When a connection drops during a query outside a transaction, `laravel-rust` 0.5 reconnects and runs the query once more, writes included. The retry uses the same connection handle, so it reaches the same database, never another tenant's or the central one. A handle whose pool was retired in the meantime does not reconnect (see above): the retry returns an error. Your tenant writes outside a transaction can then be applied twice: protect a write that must not repeat with a unique index, as the framework's upgrade guide says. The same holds for a tenant migration that takes `&Connection`. tenantkit's own writes are not applied twice: tenant and domain rows are inserted in transactions, which are not retried; creating a PostgreSQL database that already exists counts as done; and a drop uses `IF EXISTS`. A status change also runs in a central transaction and is not retried: a lost connection returns an error. If the connection dropped during the commit, the change may have been applied: check with `tenants:list`, and repair a tenant left in `provisioning` as described under "Provisioning". This section is a reading of the framework's and tenantkit's code: SQLite cannot report a lost connection, so no test loses one. A test does check that a status change is made in a transaction.
 
 ## Database-backed services that you must pin yourself
 

@@ -39,6 +39,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 - Outside a request (command, script, test), enter a tenant with `tenantkit::tenancy::run(Arc::new(tenant), async { .. }).await??`. The first `?` is entering the tenant, the second is your future. `run` does not check the tenant's status.
 - Central work from tenant code: `tenantkit::tenancy::central(async { .. }).await??`.
 - Spawn tenant work with `tenantkit::tenancy::spawn`. It keeps the caller's tenant. A raw `tokio::spawn` loses the tenant.
+- Do not keep a connection handle (`db::connection("tenant:<id>")`) past the request or `tenancy::run` that made it, and do not call `disconnect` or `purge` on a tenant connection. Once tenantkit evicts, replaces or forgets the pool, the handle only returns errors. A spawned task does not keep the pool registered: if it can outlive the request, enter the tenant in it with `tenancy::run`.
 - A queued job does not carry the tenant in 0.1. Put the tenant id in the job data and enter the scope with `tenancy::run`.
 - Never keep tenant data in a `static`, `OnceLock`, `thread_local!` or process-wide cache. Cache keys are shared by all tenants: prefix them with the tenant id or do not cache tenant data.
 - Never read the tenant from `laravel::context`. Use `tenancy::current()`.
