@@ -65,6 +65,10 @@ name = "identification"
 required-features = ["sqlite"]
 
 [[test]]
+name = "untrusted_identification"
+required-features = ["sqlite"]
+
+[[test]]
 name = "provider"
 required-features = ["sqlite"]
 

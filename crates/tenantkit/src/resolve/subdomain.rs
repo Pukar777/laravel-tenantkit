@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use laravel::http::Request;
 
-use super::{HostPolicy, Resolution, Resolver, normalize_host, request_host};
+use super::{HostPolicy, Resolution, Resolver, lookup, normalize_host, request_host};
 use crate::error::TenancyError;
 use crate::id::TenantId;
 use crate::repository::TenantRepository;
@@ -46,19 +46,7 @@ impl SubdomainResolver {
         let Ok(id) = TenantId::parse(label) else {
             return Ok(None);
         };
-        let Some(tenant) = self.repo.find(&id).await? else {
-            return Ok(None);
-        };
-        // A repository that answers for another tenant must never be served as this one.
-        if tenant.id != id {
-            return Err(TenancyError::Database(
-                "the repository returned a different tenant than the one asked for".to_owned(),
-            ));
-        }
-        Ok(Some(Resolution {
-            tenant,
-            source: NAME,
-        }))
+        lookup(self.repo.as_ref(), id, NAME).await
     }
 }
 

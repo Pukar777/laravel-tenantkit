@@ -68,6 +68,9 @@ impl Case {
             tenant_migrations: &self.tenant,
             template_driver: self.driver,
             template_is_url: self.is_url,
+            untrusted_resolvers: &[],
+            authorizer: false,
+            authorize_trusted: false,
         })
     }
 

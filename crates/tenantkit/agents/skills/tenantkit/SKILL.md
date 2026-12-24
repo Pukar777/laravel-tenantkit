@@ -1,6 +1,6 @@
 ---
 name: tenantkit
-description: Adds and maintains database-per-tenant multi-tenancy with tenantkit in a Laravel for Rust application, covering tenant identification by host, tenant-scoped code, tenant provisioning and migrations, boot errors, and tests that involve tenants. Use when adding multi-tenancy, writing code that reads or writes tenant data, running tenants:* commands, fixing a tenantkit boot error, or testing with tenants.
+description: Adds and maintains database-per-tenant multi-tenancy with tenantkit in a Laravel for Rust application, covering tenant identification by host, header or path, tenant-scoped code, tenant provisioning and migrations, boot errors, and tests that involve tenants. Use when adding multi-tenancy, writing code that reads or writes tenant data, running tenants:* commands, fixing a tenantkit boot error, or testing with tenants.
 ---
 
 # tenantkit
@@ -33,6 +33,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 
 - On a tenant host a request handler runs inside that tenant's scope, and the default connection is the tenant's database: use `db::query!` and never name a connection. On a central host the same handler runs in the central scope against the central database, so a tenant-only handler starts with `tenantkit::tenancy::current()?` even when it does not need the tenant; a central-host request then fails closed (500 `NoTenant`) instead of reading central tables.
 - Global middleware runs before identification, outside any tenant, on the central connection. Keep tenant data access out of it.
+- Gated applications (below) have no global identification: only a route with `.middleware((Authenticate, identify_tenant))` has a tenant. Every other route runs on the central database.
 - Writes use the framework's query methods: `db::query!(..).insert()`, `.insert_returning_id()`, `.update()`, `.delete()` or `.statement()`. There is no `.execute()`.
 - Get the tenant with `tenantkit::tenancy::current()?`. It is an error (500 `NoTenant`) on a central host, outside a scope and inside `central`. It never returns a default tenant.
 - A route that must serve only central hosts starts with `laravel::abort_unless(tenantkit::tenancy::is_central(), 404)?;`. There is no central-only route middleware in 0.1.
@@ -92,17 +93,35 @@ A boot error stops the app; every command exits 1 and prints `booting ... failed
 | `TenantMigrationsRegisteredOnApp` | tenant migrations are registered on the application ({names:?}); keep them out of the central migrations (`with_migrations` and the central `migrations!` directory) and pass them only to TenancyServiceProvider::new | Move those files out of the central directory. Do not pass the tenant set to `with_migrations`. |
 | `TemplateConnectionUnusable` | the template connection `{name}` is not usable for tenant provisioning: {reason}; see configuration.md, "Boot errors", for the fix of each reason | Look the reason up in `configuration.md`, "Boot errors". |
 | `CentralDomainsMissing` | no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself) | Set `TENANCY_CENTRAL_DOMAINS`. Do not set `TENANCY_INSTALL_MIDDLEWARE=false`. |
+| `AuthorizerMissing` | no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one) | Write an `Authorizer` that checks membership and register it with `.authorizer(..)`. Never set the dev variable to make boot pass. |
 | `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. |
 
 ## 5. HTTP outcomes
 
-The tenant comes from the request host only. Never select a tenant by header, path or token.
+By default the tenant comes from the request host only. Never read a tenant from a header, path or token in your own code. When the application needs header or path tenants, use the provider's resolvers with an authorizer (`configuration.md`, "Header and path identification"):
+
+```rust,ignore
+TenancyServiceProvider::new(tenant_migrations())
+    .header_resolver("x-tenant", 10)
+    .path_resolver(20)
+    .authorizer(Arc::new(Members)) // returns Allow only for a member of `tenant`
+```
+
+This makes the application **gated**:
+
+- The provider installs no global middleware. Put `.middleware((Authenticate, identify_tenant))`, authentication first, on **every** tenant route, host-identified ones included. A route you forget has no tenant and reads the central database.
+- A central host never resolves a tenant, from a header or a path either.
+- Handlers call `tenancy::current()?`; never use the `{tenant}` route parameter as the tenant.
+- A signed-in non-member gets 403, an unknown id 404, so ids can be probed.
+- Test each tenant route with a member (200), a non-member (403) and a guest (401). Log in through the real guard at least once: `acting_as` alone hides a wrong middleware order.
 
 | Status | Meaning | Next step |
 |---|---|---|
-| 404 | Unknown host, unknown subdomain or deleted tenant. All look the same. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`. Do not touch the middleware. |
+| 401 | A header or path named a tenant and nobody is signed in. | Sign in. Put authentication before `identify_tenant`. |
+| 403 | The authorizer denied the signed-in user for this tenant. | Check the membership data. Never loosen the authorizer to make it pass. |
+| 404 | Unknown host, unknown subdomain, unknown claimed id or deleted tenant. All look the same. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`. Do not touch the middleware. |
 | 503 | The tenant exists but is not `ready`. | `tenants:list`, then "Provisioning" in `limits-and-operations.md`. |
-| 400 | The host is stated two ways, or the resolvers disagree. In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
+| 400 | The host is stated two ways, the tenant header is sent twice, or the resolvers disagree (host, header, path name different tenants). In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
 | 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), or the tenant registry is down (never served as central). | Check `is_central()` for the route. Do not catch the error. |
 
 ## 6. Testing
@@ -168,6 +187,8 @@ Write this isolation test for every tenant-scoped route before you say the work 
 - `trust_hosts(["*"])`. List each custom domain by name.
 - Set `TENANCY_ALLOW_DESTRUCTIVE=true`, except as a one-off operator task. Never in a committed env file, a test setup or a script.
 - Remove or reorder the identification middleware, or set `TENANCY_INSTALL_MIDDLEWARE=false`, to make a 404 go away.
+- Write an authorizer that returns `Allow` without checking the user against the tenant.
+- Set `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` in a committed env file or anywhere outside your own machine.
 - Register tenant migrations on the app (`with_migrations`).
 - Point `TENANCY_SQLITE_DIRECTORY` at a directory that contains the central or template SQLite file.
 - Catch `NoTenant`, or use `try_current()`, to fall back to central data or a default tenant.

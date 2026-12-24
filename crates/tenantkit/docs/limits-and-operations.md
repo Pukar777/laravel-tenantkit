@@ -34,8 +34,8 @@ It does **not** isolate anything else yet:
 
 ## Identification
 
-- A tenant is identified by the **host of the request**, and nothing else. No header, path or token selects a tenant.
-- Two strategies: one label under a central domain (`acme.app.test` is the tenant `acme`), and a registered custom domain. See the table in the quickstart.
+- By default a tenant is identified by the **host of the request**, and nothing else. A header or a path selects a tenant only when you add that resolver **and** an authorizer (see "Header and path claims"). No token selects a tenant.
+- Two host strategies: one label under a central domain (`acme.app.test` is the tenant `acme`), and a registered custom domain. See the table in the quickstart.
 - An unknown host, an unparsable host, a host under a central domain with no matching tenant, and a `deleted` tenant are all **404** and look the same.
 - A tenant that is `pending`, `provisioning`, `failed` or `suspended` is **503**. Only `ready` is served.
 - A request that names its host ambiguously is **400** (`AmbiguousTenant`), before any lookup. See "Behind a proxy".
@@ -44,7 +44,23 @@ It does **not** isolate anything else yet:
 - Route-level central-only and tenant-only middleware does not exist in 0.1, so a route cannot be marked central-only or tenant-only. A central route reached on a tenant host runs in that tenant's scope. If a route must serve only central hosts, check `is_central()` in the handler and abort, as the TaskBoard signup handler does.
 - A tenant id that contains an underscore cannot be a host label, so it is reachable only through its own domains. `tenants:create` warns about it, but only when the middleware is installed and `TENANCY_CENTRAL_DOMAINS` is set.
 
+### Header and path claims
+
+The setup is in `configuration.md`, "Header and path identification". Know these limits:
+
+- **A central host never resolves a tenant**, from a header or a path either. `https://app.example.com/acme/...` does not work when `app.example.com` is in `TENANCY_CENTRAL_DOMAINS`: the request is central. Serve path or header tenants from another host, such as `api.example.com`.
+- **A gated route that forgets `identify_tenant` runs with no tenant**, on the central database. tenantkit cannot detect it. There is no `tenant_only` route middleware yet, so start every tenant handler with `tenancy::current()?` and test each route with a claim for another tenant.
+- **Put authentication before `identify_tenant`.** It loads the user from the central database before the tenant's scope is entered. Without a session and without a request guard, `request.user()` in the authorizer is a 500.
+- **Tenant ids can be probed.** A signed-in user who is not a member gets 403 for a tenant that exists and 404 for an id that does not (or for a deleted tenant). With no authentication in front, a guest learns the same from 401 and 404. On a tenant's host, naming another tenant in the header or path is a 400 when that tenant exists (deleted ones too) and is ignored when it does not, which shows the same thing. If ids are secret, do not use guessable ones.
+- A non-member of a suspended tenant gets 403; only a member learns that it is not ready (503).
+- **Read the tenant from `tenancy::current()`, never from the `{tenant}` route parameter.** The two can differ: the path resolver does not percent-decode, and a segment that names no tenant leaves the host or the header to decide.
+- The path resolver reads the **first segment of every identified request**. A tenant whose id equals one of your top-level route names (`api`, `projects`) claims those paths: on another tenant's host they become a 400. Do not give tenants such ids.
+- Two `X-Tenant` lines are a 400, even with the same value. A header or path that names another tenant than the host is a 400 before anyone is asked.
+- The authorizer protects the tenant's database only. Sessions, cache and queues are not isolated per tenant, and a web `POST` still needs CSRF protection.
+
 ### Middleware order and what runs outside a tenant
+
+The points below are about a host-only application. A gated one installs no global middleware; see "Header and path claims".
 
 - The identification middleware is **appended** to the global middleware, after the framework's own. Global middleware that runs before it runs **outside any tenant**: its database queries go to the central connection. Keep such middleware free of tenant data access.
 - `TENANCY_INSTALL_MIDDLEWARE=false` removes the middleware. Then nothing identifies tenants and every request runs in no scope: you own identification and must call `tenancy::run` yourself. `CentralDomainsMissing` is then only a warning.
@@ -200,6 +216,7 @@ The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
 8. Tenant data in cache keys, queued jobs and file paths is separated by your own code.
 9. `TENANCY_ALLOW_DESTRUCTIVE` stays `false` except while you run a destroy.
 10. You have tested a tenant create, a tenant migration and a recovery from `provisioning` on a copy of your setup.
+11. With header or path identification: every tenant route has authentication and then `identify_tenant`, your authorizer denies a non-member, and `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` is unset.
 
 ## Known gaps in this guide
 

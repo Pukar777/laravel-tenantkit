@@ -78,6 +78,17 @@ pub struct TenancyConfig {
     /// `TENANCY_INSTALL_MIDDLEWARE`. Default `true`.
     #[env("TENANCY_INSTALL_MIDDLEWARE", default = true)]
     pub install_middleware: bool,
+
+    /// **For local development and tests only.** Lets header and path resolvers run without an
+    /// [`Authorizer`](crate::Authorizer), so any client can pick any tenant. It works only when
+    /// `APP_ENV` is `local` or `testing`; anywhere else boot still fails. With an authorizer it
+    /// does nothing. Env `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV`. Default
+    /// `false`.
+    #[env(
+        "TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV",
+        default = false
+    )]
+    pub allow_unauthorized_untrusted_resolvers_in_dev: bool,
 }
 
 impl TenancyConfig {
@@ -197,6 +208,7 @@ mod tests {
         assert_eq!(config.sqlite_directory, "tenants");
         assert!(!config.allow_destructive);
         assert!(config.install_middleware);
+        assert!(!config.allow_unauthorized_untrusted_resolvers_in_dev);
     }
 
     #[test]

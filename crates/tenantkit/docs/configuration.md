@@ -20,7 +20,8 @@ tenantkit reads its settings from the environment when the application starts. A
 | `TENANCY_EXPECTED_ACTIVE_TENANTS` | integer | unset | If set and larger than the capacity, boot logs a `CapacityBelowExpected` warning. It changes nothing else. | `60` |
 | `TENANCY_SQLITE_DIRECTORY` | path | `tenants` | Where SQLite tenant files live. A relative path is under the application's `storage/` directory (default `storage/tenants/`); an absolute path is used as given. Boot creates the directory. | `tenants` |
 | `TENANCY_ALLOW_DESTRUCTIVE` | boolean | `false` | Lets `Provisioning::destroy` drop a tenant's database. With `false` it refuses. | `false` |
-| `TENANCY_INSTALL_MIDDLEWARE` | boolean | `true` | Whether the provider installs the identification middleware. With `false` nothing identifies tenants: every request runs in no scope and your application owns identification. | `true` |
+| `TENANCY_INSTALL_MIDDLEWARE` | boolean | `true` | Whether the provider installs the identification middleware. With `false` nothing identifies tenants: every request runs in no scope and your application owns identification. A gated application never gets the global middleware (see "Header and path identification"). | `true` |
+| `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` | boolean | `false` | **Local development and tests only.** Lets header and path resolvers run without an authorizer, so any client can pick any tenant. It works only when `APP_ENV` is `local` or `testing`. With an authorizer it does nothing. | `false` |
 
 Notes on single variables:
 
@@ -28,6 +29,66 @@ Notes on single variables:
 - **`TENANCY_CENTRAL_DOMAINS`.** Entries are bare host names: lower-cased, one trailing dot dropped. An entry with a port, scheme, wildcard or underscore, or any other invalid host name, makes the identification service fail to build, and boot stops with `MiddlewareServiceUnavailable`, but only while the middleware is installed (`TENANCY_INSTALL_MIDDLEWARE=true`); the error log names the variable and the position of the entry, never its value.
 - **`TENANCY_INSTALL_MIDDLEWARE=false`.** The provider still registers every service and the commands. Boot no longer requires central domains; with none it logs the `NoCentralDomains` warning.
 - **`TENANCY_ALLOW_DESTRUCTIVE`.** There is no command that drops a tenant in 0.1. This setting guards the `Provisioning::destroy` method (see the limits page).
+- **`TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV`.** `APP_ENV` unset means `production`, and every other name (`staging`, `preview`) counts as production too: boot fails there whether the flag is set or not. In `local` and `testing` boot logs the `UnauthorizedUntrustedResolvers` warning every time.
+
+## Header and path identification
+
+By default the tenant comes from the request host, which the framework and your proxy check. You can also let a request name its tenant in a header or in the first path segment. A client writes both, so tenantkit treats them as **claims** that an authorizer must allow.
+
+```rust,ignore
+TenancyServiceProvider::new(tenant_migrations())
+    .header_resolver("x-tenant", 10)   // priority; the host resolvers have 0
+    .path_resolver(20)                 // the first segment: /{tenant}/...
+    .authorizer(Arc::new(Members))     // required
+```
+
+An authorizer answers `Allow`, `Deny` (403) or `Unauthenticated` (401). This one reads a membership table in the central database:
+
+```rust,ignore
+pub struct Members;
+
+impl Authorizer for Members {
+    fn authorize<'a>(
+        &'a self,
+        request: &'a mut Request,
+        tenant: &'a Tenant,
+    ) -> tenantkit::util::BoxFuture<'a, Result<Authorization, TenancyError>> {
+        Box::pin(async move {
+            let Some(user) = request.user::<User>().await? else {
+                return Ok(Authorization::Unauthenticated);
+            };
+            let (user_id, tenant_id) = (user.id, tenant.id.as_str());
+            let found = db::query!(
+                "SELECT COUNT(*) FROM tenant_user WHERE user_id = {user_id} AND tenant_id = {tenant_id}"
+            )
+            .scalar::<i64>()
+            .await?;
+            Ok(if found.unwrap_or(0) > 0 {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            })
+        })
+    }
+}
+```
+
+**The application is then gated: the provider installs no global middleware.** You attach `identify_tenant` to every tenant route, **after** authentication, because a global middleware runs before the session and cannot know who is asking:
+
+```rust,ignore
+route
+    .prefix("/{tenant}")
+    .middleware((Authenticate, identify_tenant))
+    .group(|route| {
+        route.get("/projects", projects);
+    });
+```
+
+- This holds for host-identified tenants too. Adding a header or path resolver to a host-only application turns the global middleware off, so every existing tenant route needs the route middleware.
+- **A route without `identify_tenant` has no tenant.** Its default connection is the central database, and an unknown host is not a 404 there. Start tenant handlers with `tenancy::current()?`, so such a route fails instead of reading central tables.
+- The authorizer runs in the central scope, before the tenant's scope is entered. It is asked on every request; nothing is cached.
+- It is **not** asked for a tenant that the host named (also when a header or path names the same one). Add `.authorize_trusted_resolutions()` to ask for those too, which gates the application even without a header or path resolver.
+- With `ResolverChain` built by hand, use `ResolverChain::builder()`; `ResolverChain::try_new` still takes only trusted resolvers.
 
 ## Connections the boot checks require
 
@@ -119,6 +180,7 @@ The checks run in the order of this table. No error text contains a connection U
 | `TenantMigrationsRegisteredOnApp` | tenant migrations are registered on the application ({names:?}); keep them out of the central migrations (`with_migrations` and the central `migrations!` directory) and pass them only to TenancyServiceProvider::new | The tenant migration set was also given to `with_migrations`. Remove it there; keep it in `TenancyServiceProvider::new`. |
 | `TemplateConnectionUnusable` | the template connection `{name}` is not usable for tenant provisioning: {reason}; see configuration.md, "Boot errors", for the fix of each reason | See the reasons below. |
 | `CentralDomainsMissing` | no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself) | The middleware is installed but no host could be central. Set `TENANCY_CENTRAL_DOMAINS`. |
+| `AuthorizerMissing` | no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one) | A header or path resolver, or `authorize_trusted_resolutions`, is configured without an authorizer. Register one with `.authorizer(..)`. |
 | `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, "Boot errors") | A service the middleware needs failed to build. The cause is in the error log line just above, with credentials and SQL removed. The usual cause is an invalid `TENANCY_CENTRAL_DOMAINS` entry. |
 
 `{found:?}` prints `None` when the variable is unset. The queue, cache and session variables must equal the central connection's name; the name is not checked against anything else.
@@ -143,6 +205,7 @@ Warnings are logged at `warn` level and never stop boot.
 | Warning | When | Text logged |
 |---|---|---|
 | `NoCentralDomains` | `TENANCY_CENTRAL_DOMAINS` is empty and `TENANCY_INSTALL_MIDDLEWARE=false` | no central domain is configured (TENANCY_CENTRAL_DOMAINS): no host is served as the central application |
+| `UnauthorizedUntrustedResolvers` | header or path resolvers run without an authorizer: `APP_ENV` is `local` or `testing` and `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true` | untrusted resolvers run without an authorizer, so any client can pick any tenant (TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV, for development only) (with a `resolvers` field) |
 | `CapacityBelowExpected` | `TENANCY_EXPECTED_ACTIVE_TENANTS` is larger than the capacity | the tenant pool capacity is below the expected number of active tenants; raise TENANCY_MAX_ACTIVE_POOLS or the connection budget (with `capacity` and `expected` fields) |
 
 ## Where the settings are read

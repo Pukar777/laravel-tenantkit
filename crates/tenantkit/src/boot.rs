@@ -1,5 +1,7 @@
 //! The boot checks: pure functions that refuse an unsafe tenancy configuration (INV-3).
 
+mod untrusted;
+
 use std::collections::HashSet;
 
 use laravel::config::Config;
@@ -11,6 +13,8 @@ use laravel_database::db::migrations::MigrationsInternals as _;
 
 use crate::config::TenancyConfig;
 use crate::error::BootCheckError;
+
+pub(crate) use untrusted::is_dev_environment;
 
 /// What the boot checks read. Everything is borrowed, so the checks run without an application.
 #[derive(Debug)]
@@ -27,6 +31,12 @@ pub struct BootInputs<'a> {
     pub template_driver: Driver,
     /// Whether the template connection is configured with a URL (not typed options).
     pub template_is_url: bool,
+    /// Names of the resolvers in the chain that a client can forge (header, path).
+    pub untrusted_resolvers: &'a [&'a str],
+    /// Whether an [`Authorizer`](crate::Authorizer) is registered.
+    pub authorizer: bool,
+    /// Whether tenants found by trusted resolvers are to be authorized too.
+    pub authorize_trusted: bool,
 }
 
 /// A configuration that boots but deserves attention. The provider logs each warning at `warn`
@@ -40,6 +50,13 @@ pub enum BootWarning {
     /// error ([`BootCheckError::CentralDomainsMissing`]) instead, so the warning appears only
     /// with `TENANCY_INSTALL_MIDDLEWARE=false`.
     NoCentralDomains,
+    /// Untrusted resolvers run **without an authorizer**, because
+    /// `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` is set in a local or testing
+    /// environment: any client can pick any tenant.
+    UnauthorizedUntrustedResolvers {
+        /// Names of the untrusted resolvers.
+        resolvers: Vec<String>,
+    },
     /// The pool capacity is below the expected number of simultaneously active tenants
     /// (`TENANCY_EXPECTED_ACTIVE_TENANTS`). Tenants beyond the capacity are served, but their
     /// pools are closed and reopened as requests alternate, which costs a reconnect on the
@@ -69,7 +86,10 @@ pub enum BootWarning {
 /// 5. the template connection is usable: a URL for PostgreSQL, and not MySQL or MariaDB
 ///    ([`BootCheckError::TemplateConnectionUnusable`]);
 /// 6. a central domain exists while the provider installs the identification middleware
-///    ([`BootCheckError::CentralDomainsMissing`]).
+///    ([`BootCheckError::CentralDomainsMissing`]);
+/// 7. an authorizer exists when identification needs one: for an untrusted resolver, unless the
+///    development flag is set in a local or testing environment, and always for authorized
+///    trusted resolutions ([`BootCheckError::AuthorizerMissing`]).
 ///
 /// No error text holds a connection URL, a password or the value of an environment variable.
 ///
@@ -85,7 +105,10 @@ pub fn run_boot_checks(inputs: &BootInputs<'_>) -> Result<Vec<BootWarning>, Boot
     if inputs.tenancy.install_middleware && inputs.tenancy.central_domains.is_empty() {
         return Err(BootCheckError::CentralDomainsMissing);
     }
-    Ok(warnings(inputs.tenancy))
+    let unauthorized = untrusted::check(inputs)?;
+    let mut warnings = warnings(inputs.tenancy);
+    warnings.extend(unauthorized);
+    Ok(warnings)
 }
 
 fn central_name<'a>(inputs: &'a BootInputs<'_>) -> &'a str {

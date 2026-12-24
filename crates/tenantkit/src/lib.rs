@@ -1,8 +1,8 @@
 //! # tenantkit
 //!
 //! Multi-tenancy for [Laravel Rust](https://github.com/laravel/rust-framework) applications
-//! (`laravel-rust` 0.5.x): one database per tenant, tenants identified by host, tenant code run
-//! in an explicit scope.
+//! (`laravel-rust` 0.5.x): one database per tenant, tenants identified by host (or, behind an
+//! [`Authorizer`], by header or path), tenant code run in an explicit scope.
 //!
 //! **Status: an early 0.1 release.** It isolates tenant *databases* on PostgreSQL 13 or newer
 //! and on SQLite. It does not isolate the cache, queues, storage, mail or sessions, and it has no
@@ -13,8 +13,8 @@
 //!
 //! Each tenant owns a database (PostgreSQL) or a file (SQLite), so a query can only see one
 //! tenant's rows. The tenant is explicit: it is a task-local scope set by [`tenancy::run`] (the
-//! identification middleware does this for every request), never a global, and code outside a
-//! scope has no tenant. It fails closed: an unknown host is a 404, a tenant that is not `ready`
+//! identification middleware does this for every request it is attached to), never a global, and
+//! code outside a scope has no tenant. It fails closed: an unknown host is a 404, a tenant that is not `ready`
 //! is a 503, [`tenancy::current`] outside a scope is an error and never a default tenant, and an
 //! unsafe configuration stops the application at boot.
 //!
@@ -135,6 +135,7 @@ macro_rules! cfg_db {
     ($($item:item)*) => { $( #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))] $item )* };
 }
 
+mod authorize;
 pub mod bootstrap;
 pub mod carrier;
 mod config;
@@ -162,6 +163,7 @@ cfg_db! {
     pub mod repository;
 }
 
+pub use authorize::{Authorization, Authorizer};
 pub use bootstrap::{Bootstrapper, ScopedFuture};
 pub use carrier::ContextCarrier;
 pub use config::{ConnectionBudget, TenancyConfig};
@@ -170,7 +172,10 @@ pub use error::{BootCheckError, TenancyError};
 pub use id::TenantId;
 pub use identify::{Identification, Identified};
 pub use middleware::identify_tenant;
-pub use resolve::{ChainMode, HostPolicy, Resolution, Resolver, ResolverChain, normalize_host};
+pub use resolve::{
+    ChainMode, HostPolicy, Resolution, Resolver, ResolverChain, ResolverChainBuilder,
+    normalize_host,
+};
 pub use status::{Strategy, TenantStatus};
 pub use tenancy::Tenancy;
 pub use tenant::{NewTenant, Tenant, TenantRef};
@@ -187,7 +192,7 @@ cfg_db! {
         TenantTarget,
     };
     pub use repository::{SqlTenantRepository, TenantRepository};
-    pub use resolve::{DomainResolver, SubdomainResolver};
+    pub use resolve::{DomainResolver, HeaderResolver, PathResolver, SubdomainResolver};
 }
 
 #[cfg(feature = "postgres")]
