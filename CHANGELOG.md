@@ -13,9 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** tenant and central migrations take `&mut laravel::db::Transaction<'_>`, following the framework's 0.3 database API.
 - On laravel-rust 0.5, tenant SQLite files open with the framework's defaults: WAL and `synchronous=NORMAL`. A power loss can lose the last commits.
 - A tenant status change runs inside a transaction, so the framework's lost-connection retry cannot turn a committed change into a false conflict.
+- **Breaking:** run `migrate` after you upgrade. A new central migration adds `provisioning_step`, `provisioning_token`, `provisioning_error` and `attempts` to `tenants`.
+- **Breaking:** an existing database is reused only when it carries the marker of its tenant row. A tenant of 0.1 left `failed` or `provisioning` with a database is refused until you adopt it by hand ("Provisioning" in `limits-and-operations.md`).
+- **Breaking:** `Provisioning::destroy` drops only a database whose marker matches. A database made by 0.1 has none and is refused until you mark it.
+- **Breaking:** a custom `TenantRepository` must implement `provisioning_state`, `claim_provisioning`, `record_step` and `finish_provisioning` to create, resume or destroy tenants. The default bodies return `TenancyError::Unsupported`.
+- `TenancyError` has the new variants `OrphanUnmarked` and `OrphanForeign`.
+- The reason of a failed provisioning run is stored in the tenant row, scrubbed, as well as logged.
+- The table name `tenantkit_meta` is reserved in every tenant database.
 
 ### Added
 
+- `Provisioning::resume` and the command `tenants:provision <id>` / `--retry-failed` continue a `pending` or `failed` tenant from the step it stopped at. A tenant left in `provisioning` is taken over only on request: `Provisioning::take_over` or `tenants:provision <id> --force`. Two runs never both own a tenant.
+- `TenantSeeder`, registered with `TenancyServiceProvider::seeder` (or `Provisioning::with_seeder`).
+- Lifecycle events in `tenantkit::events`, dispatched after the central commit. This release dispatches `TenantCreated`, `DomainAdded`, `TenantProvisioned` and `TenantProvisioningFailed`.
 - Boot refuses a central or template connection whose write or read endpoint is a URL, for example from `DB_WRITE_URL`. Such an endpoint points somewhere tenantkit's target checks cannot see.
 - Boot refuses a separate central connection that tenantkit cannot inspect. For example, typed PostgreSQL options while tenantkit's `postgres` feature is off. Before, it was treated as a different database.
 - `limits-and-operations.md` explains laravel-rust 0.5's retry after a lost connection. tenantkit's own writes are never applied twice. An app's tenant writes outside a transaction can be applied twice, so protect them with a unique index.

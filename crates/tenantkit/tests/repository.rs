@@ -66,7 +66,11 @@ async fn central_migrations_create_the_tenants_and_domains_tables(app: Applicati
             "strategy",
             "data",
             "created_at",
-            "updated_at"
+            "updated_at",
+            "provisioning_step",
+            "provisioning_token",
+            "provisioning_error",
+            "attempts"
         ]
     );
     let domains = names("PRAGMA table_info(domains)", "name").await;

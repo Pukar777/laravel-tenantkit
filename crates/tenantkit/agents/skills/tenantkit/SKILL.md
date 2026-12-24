@@ -76,6 +76,8 @@ pub async fn central_index() -> laravel::Result<Json<Value>> {
 }
 ```
 
+**Seeding and events.** To give every new tenant its first rows, implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider::new(..).seeder(MySeeder)`. It runs inside the tenant's scope after the tenant migrations and **must be idempotent** (a resume can seed again). `tenantkit::events` (`TenantCreated`, `TenantProvisioned`, `TenantProvisioningFailed`, `DomainAdded`) are framework events, delivered at most once after the central commit; do not put required setup in a listener.
+
 ## 4. Boot errors
 
 A boot error stops the app; every command exits 1 and prints `booting ... failed: <text>`. Fix the cause. Never turn a check off.
@@ -100,7 +102,7 @@ The tenant comes from the request host only. Never select a tenant by header, pa
 | Status | Meaning | Next step |
 |---|---|---|
 | 404 | Unknown host, unknown subdomain or deleted tenant. All look the same. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`. Do not touch the middleware. |
-| 503 | The tenant exists but is not `ready`. | `tenants:list`, then "Provisioning" in `limits-and-operations.md`. |
+| 503 | The tenant exists but is not `ready`. | `tenants:list`. For `failed` or `pending`: `tenants:provision <id>`. For `provisioning`: `resume` and `tenants:provision <id>` refuse it; see "Provisioning" in `limits-and-operations.md` before you use `--force` or `take_over`. |
 | 400 | The host is stated two ways, or the resolvers disagree. In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
 | 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), or the tenant registry is down (never served as central). | Check `is_central()` for the route. Do not catch the error. |
 
@@ -170,7 +172,10 @@ Write this isolation test for every tenant-scoped route before you say the work 
 - Register tenant migrations on the app (`with_migrations`).
 - Point `TENANCY_SQLITE_DIRECTORY` at a directory that contains the central or template SQLite file.
 - Catch `NoTenant`, or use `try_current()`, to fall back to central data or a default tenant.
-- Edit the `tenants` or `domains` table by hand. The only exception is the recovery statement in "Provisioning" in `limits-and-operations.md`.
+- Edit the `tenants` or `domains` table by hand. The only exception is adopting a database, in "Provisioning" in `limits-and-operations.md`, and only when the user asks for it.
+- Run `tenants:provision <id> --force`, or call `Provisioning::take_over`, while a run for that tenant may still be alive. Never add either to a retry loop or use it to get past a conflict.
+- Write, copy or change a `tenantkit_meta` marker to get past an "orphan" refusal, or drop the refused database. It may be somebody's data: show the user the error and ask.
+- Create, change or drop a table named `tenantkit_meta` in a tenant migration.
 - Call `Provisioning::create` inside a central transaction.
 - Set `SESSION_DOMAIN` to share a cookie between tenant hosts.
 - Commit `.env` files that hold secrets.

@@ -154,6 +154,7 @@ cfg_db! {
     pub mod boot;
     pub mod commands;
     pub mod database;
+    pub mod events;
     pub mod migrate;
     mod migrations;
     pub mod provision;
@@ -181,7 +182,10 @@ cfg_db! {
     pub use provider::TenancyServiceProvider;
     pub use migrate::{MigrationLock, SqliteFileLock, TenantMigrator};
     pub use migrations::central_migrations;
-    pub use provision::{CreateTenant, DropConfirmation, Provisioner, Provisioning};
+    pub use provision::{
+        CreateTenant, DropConfirmation, Provisioner, Provisioning, ProvisioningState,
+        ProvisioningStep, TenantSeeder,
+    };
     pub use registry::{
         ConnectionRegistry, ConnectionSink, Fingerprint, Lease, TargetResolver, TemplateTargets,
         TenantTarget,

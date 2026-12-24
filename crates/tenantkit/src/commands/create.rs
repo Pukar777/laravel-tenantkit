@@ -14,7 +14,7 @@ use crate::provision::{CreateTenant, Provisioning};
 ///
 /// The success line names the tenant and its status only; it does not say how many migrations
 /// ran (`tenants:migrate` does). Run it again for a tenant left `failed` or `pending` to resume
-/// it. Only an id that is new, `pending` or `failed` is accepted: a `ready`, `suspended` or
+/// it, or use `tenants:provision`. Only an id that is new, `pending` or `failed` is accepted: a `ready`, `suspended` or
 /// `deleted` tenant is refused with "tenant already exists", and one that is being provisioned
 /// right now with "conflicting concurrent change".
 #[derive(clap::Parser)]

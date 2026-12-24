@@ -91,7 +91,7 @@ The provider does the rest:
 
 - loads the `TENANCY_*` settings;
 - registers the central `tenants` and `domains` migrations, which `migrate` runs;
-- registers the commands `tenants:create`, `tenants:list`, `tenants:migrate` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
+- registers the commands `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
 - appends the identification middleware to the global middleware, after the framework's `TrustHosts`;
 - runs the boot checks and refuses to start an unsafe configuration.
 
@@ -146,7 +146,7 @@ Tenant `acme` is ready.
 Tenant `globex` is ready.
 ```
 
-Each command registers the tenant, creates its database (`CREATE DATABASE tenant_acme` on PostgreSQL, or `storage/tenants/acme.sqlite` on SQLite), runs your tenant migrations in it, and marks it `ready`. If a step fails the tenant is marked `failed` and the command exits 1; run it again to resume. The success line names the tenant and its status only: `tenants:create` prints no migration count (`tenants:migrate` does).
+Each command registers the tenant, creates its database (`CREATE DATABASE tenant_acme` on PostgreSQL, or `storage/tenants/acme.sqlite` on SQLite), runs your tenant migrations in it, and marks it `ready`. If a step fails the tenant is marked `failed` and the command exits 1; run it again, or `tenants:provision <id>`, to resume. The success line names the tenant and its status only: `tenants:create` prints no migration count (`tenants:migrate` does).
 
 ```sh
 cargo run -- tenants:list
