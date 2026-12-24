@@ -50,7 +50,7 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 
 - [x] M2-01 Port to laravel-rust 0.5
 - [x] M2-02 Testbed on laravel-rust 0.5
-- [ ] M2-03 Registry generation and fingerprint hardening
+- [x] M2-03 Registry generation and fingerprint hardening
 - [ ] M2-04 Provisioning state machine, orphan refusal, events
 - [ ] M2-05 MySQL and MariaDB provisioners, per-tenant users
 - [ ] M2-06 Suspend, activate, delete, the status gate (SEC-10)
