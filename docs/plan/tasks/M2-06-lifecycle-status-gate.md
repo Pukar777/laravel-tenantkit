@@ -48,3 +48,11 @@ The same gates as M2-04. Stress: `-E 'binary(lifecycle)' --stress-count 20`.
 
 ## Out of scope
 Automatic job binding (M4), maintenance mode (M5), commits.
+
+## Added 2026-12-24 (from the M2-04 review)
+- **Tighten `take_over`.** It re-reads the state instead of using the one the caller saw. If `--force` is used on a run that is still alive, that run can end `failed` and be resumed by another caller; `take_over` would then replace the new run. Two runs never own the row at the same time, but the takeover is wider than the operator intended.
+  - Give `take_over` the `attempts` value the caller saw, and refuse the takeover if it changed.
+  - Test: `take_over_refuses_when_attempts_changed_since_the_read`.
+- **Optional:** add a PostgreSQL test in which a superuser with `allow_system_table_mods` puts a plain table in `pg_toast`. The emptiness check must count it.
+- **For the owner:** `PostgresProvisioner` could use `CREATE DATABASE ... TEMPLATE template0`. That removes the requirement that `template1` hold no relations, but new tenants would also stop inheriting anything a DBA adds to `template1` on purpose.
+- **Delete builds on M2-04's marker rule.** `destroy` drops only a database whose marker matches, and refuses a missing or foreign marker.
