@@ -421,3 +421,116 @@ async fn no_command_output_contains_a_connection_url(app: Application) {
     }
     assert_no_connection_detail(&everything(&app.command("tenants:list").await));
 }
+
+/// A `failed` tenant whose database name is taken by a file without a marker.
+async fn failed_with_an_orphan_file(id: &str) {
+    seed_tenant(id, TenantStatus::Failed, &[]).await;
+    let file = tenant_directory().await.join(format!("{id}.sqlite"));
+    std::fs::File::create(file).unwrap();
+}
+
+#[laravel::test(app = create)]
+async fn tenants_provision_resumes_a_failed_tenant(app: Application) {
+    migrated(&app).await;
+    seed_tenant("acme", TenantStatus::Failed, &["a.example.test"]).await;
+
+    app.command("tenants:provision acme")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Tenant `acme` is ready.");
+
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Ready));
+    let file = tenant_directory().await.join("acme.sqlite");
+    assert!(file_has_table(&file, "projects").await);
+    let again = app.command("tenants:provision acme").await;
+    again.assert_successful();
+    assert!(
+        everything(&again).contains("already ready"),
+        "{}",
+        everything(&again)
+    );
+    app.command("tenants:provision nobody")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("not found");
+    app.command("tenants:provision").await.assert_failed();
+    app.command("tenants:provision acme --retry-failed")
+        .await
+        .assert_failed();
+}
+
+#[laravel::test(app = create)]
+async fn tenants_provision_retry_failed_resumes_all_failed(app: Application) {
+    migrated(&app).await;
+    app.command("tenants:provision --retry-failed")
+        .await
+        .assert_successful()
+        .assert_output_contains("No failed tenants.");
+    seed_tenant("acme", TenantStatus::Failed, &[]).await;
+    seed_tenant("beta", TenantStatus::Failed, &[]).await;
+    seed_tenant("busy", TenantStatus::Provisioning, &[]).await;
+    seed_tenant("idle", TenantStatus::Pending, &[]).await;
+
+    let result = app.command("tenants:provision --retry-failed").await;
+
+    result.assert_successful();
+    let text = everything(&result);
+    assert!(text.contains("acme") && text.contains("beta"), "{text}");
+    assert!(!text.contains("busy") && !text.contains("idle"), "{text}");
+    for (id, status) in [
+        ("acme", TenantStatus::Ready),
+        ("beta", TenantStatus::Ready),
+        ("busy", TenantStatus::Provisioning),
+        ("idle", TenantStatus::Pending),
+    ] {
+        assert_eq!(status_of(id).await, Some(status), "{id}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn tenants_provision_retry_failed_reports_a_failure_and_continues(app: Application) {
+    migrated(&app).await;
+    // `acme` sorts first and fails.
+    failed_with_an_orphan_file("acme").await;
+    seed_tenant("beta", TenantStatus::Failed, &[]).await;
+
+    let result = app.command("tenants:provision --retry-failed").await;
+
+    result
+        .assert_failed()
+        .assert_error_output_contains("Tenant `acme`")
+        .assert_error_output_contains("marker");
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Failed));
+    assert_eq!(status_of("beta").await, Some(TenantStatus::Ready));
+    assert_no_connection_detail(&everything(&result));
+
+    // One tenant by id reports the same refusal in one line.
+    app.command("tenants:provision acme")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("limits-and-operations.md");
+}
+
+#[laravel::test(app = create)]
+async fn tenants_provision_refuses_a_provisioning_tenant_without_force(app: Application) {
+    migrated(&app).await;
+    seed_tenant("acme", TenantStatus::Provisioning, &[]).await;
+
+    let refused = app.command("tenants:provision acme").await;
+
+    refused
+        .assert_failed()
+        .assert_error_output_contains("may still be active")
+        .assert_error_output_contains("--force");
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Provisioning));
+    assert!(!tenant_directory().await.join("acme.sqlite").exists());
+
+    app.command("tenants:provision acme --force")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("superseded");
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Ready));
+    app.command("tenants:provision --retry-failed --force")
+        .await
+        .assert_failed();
+}

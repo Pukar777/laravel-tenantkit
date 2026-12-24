@@ -29,6 +29,7 @@ use crate::bootstrap::Bootstrapper;
 use crate::carrier::ContextCarrier;
 use crate::commands::{
     CreateTenantCommand, InstallSkillCommand, ListTenantsCommand, MigrateTenantsCommand,
+    ProvisionTenantCommand,
 };
 use crate::config::TenancyConfig;
 use crate::database::DatabaseBootstrapper;
@@ -38,7 +39,7 @@ use crate::identify::Identification;
 use crate::middleware::identify_tenant;
 use crate::migrate::{MigrationLock, TenantMigrator};
 use crate::migrations::central_migrations;
-use crate::provision::{Provisioner, Provisioning};
+use crate::provision::{Provisioner, Provisioning, TenantSeeder};
 use crate::registry::{ConnectionRegistry, ConnectionSink, TargetResolver, TemplateTargets};
 use crate::repository::{SqlTenantRepository, TenantRepository};
 use crate::resolve::{
@@ -63,8 +64,8 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// * registers the services [`Tenancy`], [`ConnectionRegistry`], [`TemplateTargets`],
 ///   `dyn` [`TenantRepository`], `dyn` [`Provisioner`], `dyn` [`MigrationLock`], [`Provisioning`],
 ///   [`TenantMigrator`], [`HostPolicy`] and [`Identification`];
-/// * registers the commands `tenants:create`, `tenants:list`, `tenants:migrate` and
-///   `tenants:install-skill`;
+/// * registers the commands `tenants:create`, `tenants:provision`, `tenants:list`,
+///   `tenants:migrate` and `tenants:install-skill`;
 /// * appends the [`identify_tenant`] global middleware unless `TENANCY_INSTALL_MIDDLEWARE=false`
 ///   or identification is gated (below);
 /// * runs the boot checks and stops boot with a named [`BootCheckError`] on an unsafe setup.
@@ -98,6 +99,7 @@ pub struct TenancyServiceProvider {
     tenant_migrations: Migrations,
     extra: Vec<Arc<dyn Bootstrapper>>,
     gate: GateSettings,
+    seeder: Option<Arc<dyn TenantSeeder>>,
 }
 
 /// What the application configured beyond the host resolvers.
@@ -175,6 +177,7 @@ impl TenancyServiceProvider {
             tenant_migrations,
             extra: Vec::new(),
             gate: GateSettings::default(),
+            seeder: None,
         }
     }
 
@@ -222,6 +225,14 @@ impl TenancyServiceProvider {
         self.extra.push(Arc::new(bootstrapper));
         self
     }
+
+    /// Seeds every tenant with `seeder` after its migrations, before it is `ready`. There is one
+    /// seeder: a second call replaces the first.
+    #[must_use]
+    pub fn seeder(mut self, seeder: impl TenantSeeder) -> Self {
+        self.seeder = Some(Arc::new(seeder));
+        self
+    }
 }
 
 impl ServiceProvider for TenancyServiceProvider {
@@ -234,9 +245,11 @@ impl ServiceProvider for TenancyServiceProvider {
         app.migrations().add(central_migrations());
         register_database_services(app);
         register_tenancy_services(app, self.extra.clone(), self.tenant_migrations.clone());
+        register_provisioning(app, self.seeder.clone());
         register_identification(app, self.gate.clone());
         app.commands()
             .add::<CreateTenantCommand>()
+            .add::<ProvisionTenantCommand>()
             .add::<ListTenantsCommand>()
             .add::<MigrateTenantsCommand>()
             .add::<InstallSkillCommand>();
@@ -463,14 +476,24 @@ fn register_tenancy_services(
             Ok(TenantMigrator::new(migrations, lock, tenancy))
         }
     });
-    app.singleton(|app| async move {
-        Ok(Provisioning::new(
-            app.resolve::<dyn TenantRepository>().await?,
-            app.resolve::<dyn Provisioner>().await?,
-            app.resolve::<TenantMigrator>().await?,
-            app.resolve::<ConnectionRegistry>().await?,
-            tenancy_config(app.config())?.allow_destructive,
-        ))
+}
+
+fn register_provisioning(app: &mut Registrar, seeder: Option<Arc<dyn TenantSeeder>>) {
+    app.singleton(move |app| {
+        let seeder = seeder.clone();
+        async move {
+            let provisioning = Provisioning::new(
+                app.resolve::<dyn TenantRepository>().await?,
+                app.resolve::<dyn Provisioner>().await?,
+                app.resolve::<TenantMigrator>().await?,
+                app.resolve::<ConnectionRegistry>().await?,
+                tenancy_config(app.config())?.allow_destructive,
+            );
+            Ok(match seeder {
+                Some(seeder) => provisioning.with_seeder(seeder, app.resolve::<Tenancy>().await?),
+                None => provisioning,
+            })
+        }
     });
 }
 

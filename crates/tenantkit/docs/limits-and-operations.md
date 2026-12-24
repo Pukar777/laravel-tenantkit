@@ -108,22 +108,71 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 
 ## Provisioning
 
-`tenants:create` and `Provisioning::create` drive a tenant through `pending`, `provisioning`, then `ready` or `failed`: the central row, the storage (`CREATE DATABASE` or the SQLite file), the tenant migrations.
+`tenants:create` and `Provisioning::create` drive a tenant through `pending`, `provisioning`, then `ready` or `failed`. A run claims the tenant and goes through the steps `create_database`, `creating_database`, `create_user` (nothing to do yet), `migrate`, `seed` and `mark_ready`. The `tenants` row records the step it is at (`provisioning_step`), why the last run failed (`provisioning_error`, scrubbed of credentials and SQL, at most 2000 characters) and how often it was claimed (`attempts`). Run `migrate` after you upgrade: these columns come from a new central migration.
 
-- **A failed step marks the tenant `failed`** and the error is returned. The reason is **logged, not stored** (`tenant provisioning failed` at `error` level, with the tenant id). Read it from the log, or from the command's output. Run `tenants:create <id> --domain <host>` again to resume: every step is idempotent. Only a new, `pending` or `failed` id is accepted; a `ready`, `suspended` or `deleted` tenant is refused with "tenant already exists".
-- **A crash can leave a tenant in `provisioning`.** The process died, or the future was dropped, between the move to `provisioning` and the end. That tenant answers "conflicting concurrent change" to every `create` until an operator resets it, because tenantkit cannot tell a dead run from a live one. There is no retry command in 0.1. Be sure no create is running for that id, then run on the central database:
+- **A failed step marks the tenant `failed`** and the error is returned. The reason is logged (`tenant provisioning failed` at `error` level, with the tenant id) and stored: `SELECT provisioning_step, provisioning_error FROM tenants WHERE id = 'acme';`.
+- **Resume with `tenants:provision <id>`**, or `--retry-failed` for every `failed` tenant, one at a time; a tenant that fails again is reported, the others still run, and the command exits 1. `tenants:create <id> --domain <host>` also resumes a `pending` or `failed` tenant and attaches domains it does not have yet; it refuses a `ready`, `suspended` or `deleted` one with "tenant already exists". In code, `Provisioning::resume`, which refuses a `provisioning` tenant with a conflict.
+- **A crash or a cancelled future leaves a tenant in `provisioning`.** The process died, or the future was dropped (the framework cancels a handler when the client disconnects), between the claim and the end. `tenants:create`, `Provisioning::create`, `Provisioning::resume` and `tenants:provision <id>` all refuse it, because tenantkit cannot tell a dead run from a live one. **Be sure no run is alive for that id**, then run `tenants:provision <id> --force`, or call `Provisioning::take_over` in code. A run that is still alive is superseded: it can write nothing more to the row, emits no event and ends with a conflict. It does not stop at once, though. A migration it is running holds the migration lock until it ends, and a seeder it is running keeps running beside the new run.
+- Never call `take_over` or pass `--force` from a retry loop or to get past a conflict you do not understand.
+- Do not rely on request code to finish a `create`. Run it in a detached task (`tenantkit::tenancy::spawn`), or use the command. The TaskBoard signup handler in the testbed calls it directly, for brevity.
 
-  ```sql
-  UPDATE tenants SET status = 'failed' WHERE id = 'acme' AND status = 'provisioning';
-  ```
+### Orphan databases
 
-  and run `tenants:create acme --domain <host>` again. Checked on SQLite with a scratch application: the tenant went from `provisioning` to `ready`. The same statement is valid on PostgreSQL; it was not run there for this guide.
-- **A cancelled `Provisioning::create` leaves the tenant in `provisioning`.** The framework cancels a handler when the client disconnects, and `create` only marks `failed` on an error it returns, not on a dropped future (a reading of the code, with no test). Do not rely on request code to finish a `create`. Run it in a detached task (`tenantkit::tenancy::spawn`), or use the `tenants:create` command. The TaskBoard signup handler in the testbed calls it directly, for brevity.
-- **Never call `Provisioning::create` inside a central transaction.** `CREATE DATABASE` and the tenant migrations run outside it. If your transaction rolls back, the tenant's database stays (an orphan) and a later `create` of the same id reuses it.
+A database can be left over from a deleted record, a rolled-back transaction, another installation or another application. tenantkit marks each database it provisions with a table, `tenantkit_meta`, holding the tenant id and the random `provisioning_token` of its row. **The table name is reserved**: a tenant migration must not create, change or drop it, or the tenant fails.
+
+An existing database is used only when its marker matches the row. An unmarked database is adopted only when the row recorded that this record was about to create it (`creating_database`, a crash between creating and marking) **and** it is empty: on PostgreSQL no relation outside `pg_catalog` and `information_schema` (the toast tables and indexes in `pg_toast` of the system catalogs do not count) and no large object, on SQLite nothing in `sqlite_master`. Everything else is refused, and so is every case where the database cannot be read. The tenant is `failed`, and **nothing is dropped or changed**:
+
+- "holds no tenantkit marker": look at the database. If it is a leftover you do not want, rename it or remove it yourself, then run `tenants:provision <id>`.
+- "belongs to another tenant record": the marker is from another record or another installation. Do not edit it to get past the check unless you know the data is this tenant's.
+
+**The PostgreSQL template database must be empty.** tenantkit runs `CREATE DATABASE` without naming a template, so PostgreSQL copies `template1`. If `template1` holds a table, view, sequence or any other relation, or a large object (PostGIS adds `spatial_ref_sys`, a DBA may keep tables there), every new tenant database has it too and does not count as empty. The error is then misleading: `tenants:create` reports that "the tenant database already exists and holds no tenantkit marker" for a database it has just created itself, and the tenant is `failed`. To fix it:
+
+1. Connect to `template1` and list what it holds:
+
+   ```sql
+   SELECT n.nspname, c.relname, c.relkind FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast');
+   SELECT oid FROM pg_largeobject_metadata;
+   ```
+
+   Remove those objects from `template1`, or move them elsewhere. A table that belongs to an extension goes with `DROP EXTENSION`.
+2. For each tenant that failed this way, the leftover database still holds its copy. Check that it holds nothing else, then drop it yourself, for example `DROP DATABASE tenant_acme;`. tenantkit never drops it for you.
+3. Run `tenants:provision <id>`.
+
+**Adopting a database by hand.** Needed for a tenant of 0.1 that was left `failed` or `provisioning` with a database: 0.1 wrote no marker.
+
+1. Run `tenants:provision <id>` (with `--force` if it is `provisioning`). It is refused, and the row now has a token.
+2. On the central database: `SELECT provisioning_token FROM tenants WHERE id = 'acme';`
+3. **In the tenant's database**, as the user your application connects with (on PostgreSQL, in the schema that connection uses first, usually `public`):
+
+   ```sql
+   CREATE TABLE tenantkit_meta (id integer PRIMARY KEY, tenant_id varchar(40) NOT NULL, token varchar(64) NOT NULL);
+   INSERT INTO tenantkit_meta (id, tenant_id, token) VALUES (1, 'acme', '<the token>');
+   ```
+4. Run `tenants:provision <id>` again.
+
+A `ready` tenant of 0.1 needs none of this to keep working: its database is opened as before, and `resume` leaves it alone. Only `destroy` refuses it until it is marked. Its row has no token, so first give it one on the central database (`UPDATE tenants SET provisioning_token = '<40 random characters>' WHERE id = 'acme' AND provisioning_token IS NULL;`), then do step 3. A test runs these steps on SQLite, both for a `failed` tenant and for a `ready` one. They were not run on PostgreSQL.
+
+### Seeding
+
+Implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider::new(..).seeder(MySeeder)`. It runs after the tenant migrations, inside the tenant's scope, before the tenant is `ready`; an error fails the tenant. **It must be idempotent**: a resume seeds again unless an earlier run got past the seed step, and a run that was taken over can seed beside the new one.
+
+### Events
+
+`tenantkit::events` has `TenantCreated`, `DomainAdded`, `TenantProvisioned` and `TenantProvisioningFailed` (and `TenantSuspended`, `TenantActivated`, `TenantDeleted`, `DomainRemoved`, which nothing dispatches yet). Listen with the framework's event system.
+
+- An event is dispatched after the central change is committed. Inside your own transaction it waits for the outermost commit, and a rollback drops it.
+- Listeners run in order, inside the call. A listener's error is logged and does not fail the call, but it stops the later listeners of that event. A panic is not caught.
+- **Delivery is at most once.** A process that dies between the commit and the dispatch loses the event.
+
+### Other things to know
+
+- **Never call `Provisioning::create` inside a central transaction.** `CREATE DATABASE` and the tenant migrations run outside it. If your transaction rolls back, the row is gone and the database stays; a later `create` of the same id refuses it as an orphan, and you have to remove it yourself.
 - **Destroying a tenant.** `Provisioning::destroy` needs `TENANCY_ALLOW_DESTRUCTIVE=true` **and** a `DropConfirmation::for_tenant(&id)` for that same id. Neither authenticates a person; they only guard against a slip. There is no command for it in 0.1. Enable it for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that calls `destroy`, never in a committed env file, a test setup or a script, and run everything else without it.
   - The tenant's row moves to `deleted` **before** the storage is dropped, so identification answers 404 (not a 500 on storage that is gone).
   - A `deleted` id is never provisioned again: `create` refuses it. To reuse an id, an operator must delete its `domains` rows and then its `tenants` row by hand first.
   - A tenant being provisioned right now cannot be destroyed (`Conflict`).
+  - **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, `destroy` fails and the row and the database stay as they are.
 - A `Provisioning::create` request for domains that already belong to another tenant fails with `DomainTaken` before anything is created.
 - **Concurrent creates on a SQLite central database.** Cause of an earlier failure: SQLite has one write lock, and a writer that has just committed can take it again ahead of writers sleeping in the busy handler's backoff. With 8 concurrent creates, an unlucky create waited past the default busy timeout (5 s) and failed with `database is locked by another connection's write, and the busy timeout passed`. It was found by running the testbed's SEC-04 test ten times on SQLite (3 of 10 runs failed in its setup, which creates tenants 8 at a time). `SqlTenantRepository` now queues its own central access inside the process when the central database is SQLite: writes take an exclusive turn, first-come first-served, and every central read (lookups by id and by domain, which request identification uses, listings and domain reads) takes a shared turn, because in a rollback-journal mode a run of commits can starve reads as well. The queue is one per central connection name for the whole process, shared by every repository over that name. A test creates 50 tenants concurrently (`fifty_concurrent_creates_on_a_sqlite_central_database_all_succeed`; it failed 11 of 20 runs before the change). What is outside the queue still depends on SQLite's own busy handling: your application's other queries on the same file (sessions, cache, jobs), any other process, and a second connection name pointing at the same file. For that case:
   - Use WAL and a generous `busy_timeout` (milliseconds) in the central URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&journal_mode=wal&busy_timeout=30000`. WAL lets readers and the writer run side by side and shortens commits. The framework accepts `journal_mode`, `synchronous` and `busy_timeout` in a SQLite URL. Without them it opens a writable database file in WAL mode with a busy timeout of 5 seconds.

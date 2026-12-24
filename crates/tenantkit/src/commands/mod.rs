@@ -1,5 +1,5 @@
-//! The console commands `tenants:create`, `tenants:list`, `tenants:migrate` and
-//! `tenants:install-skill`.
+//! The console commands `tenants:create`, `tenants:provision`, `tenants:list`,
+//! `tenants:migrate` and `tenants:install-skill`.
 //!
 //! The provider registers them. None prints a connection URL or a password: the only texts they
 //! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`];
@@ -9,6 +9,7 @@ mod create;
 mod install_skill;
 mod list;
 mod migrate;
+mod provision;
 
 use laravel::console::Console;
 
@@ -16,6 +17,7 @@ pub use create::CreateTenantCommand;
 pub use install_skill::InstallSkillCommand;
 pub use list::ListTenantsCommand;
 pub use migrate::MigrateTenantsCommand;
+pub use provision::ProvisionTenantCommand;
 
 use crate::error::TenancyError;
 
@@ -31,13 +33,15 @@ pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Resul
         TenancyError::Conflict => {
             console.error(error.to_string());
             console.error(
-                "if no create is running for this tenant, see limits-and-operations.md, \"Provisioning\" (a crash can leave a tenant in `provisioning`)",
+                "if no run is alive for this tenant, `tenants:provision <id> --force` takes it over (a crash can leave a tenant in `provisioning`); see limits-and-operations.md, \"Provisioning\"",
             );
             Ok(FAILED)
         }
         TenancyError::AlreadyExists
         | TenancyError::DomainTaken
         | TenancyError::TenantNotFound
+        | TenancyError::OrphanUnmarked
+        | TenancyError::OrphanForeign
         | TenancyError::InvalidDomain { .. }
         | TenancyError::InvalidTenantId { .. } => {
             console.error(error.to_string());

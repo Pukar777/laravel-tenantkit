@@ -146,7 +146,7 @@ async fn central_migrations_are_registered_and_the_tenant_set_is_not(app: Applic
         0,
         "a tenant table reached the central database"
     );
-    assert_eq!(central_count("SELECT COUNT(*) FROM migrations").await, 2);
+    assert_eq!(central_count("SELECT COUNT(*) FROM migrations").await, 3);
     let recorded = laravel::db::connection(CENTRAL)
         .unwrap()
         .query("SELECT migration FROM migrations ORDER BY migration")
@@ -155,7 +155,7 @@ async fn central_migrations_are_registered_and_the_tenant_set_is_not(app: Applic
         .unwrap();
     let names: Vec<&str> = recorded.iter().map(|row| row.0.as_str()).collect();
     assert!(
-        names.iter().all(|name| name.contains("tenantkit_create_")),
+        names.iter().all(|name| name.contains("_tenantkit_")),
         "{names:?}"
     );
 }

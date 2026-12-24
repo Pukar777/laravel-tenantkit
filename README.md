@@ -48,7 +48,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 - Provisioning: create a tenant's database, run your tenant migrations in it, track its status.
 - A bounded registry of tenant connection pools.
 - Boot checks that refuse to start an unsafe configuration (for example a database queue that is not pinned to the central connection).
-- Commands: `tenants:create`, `tenants:list`, `tenants:migrate`, `tenants:install-skill`.
+- Commands: `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate`, `tenants:install-skill`.
 - Tests against real PostgreSQL 17 and SQLite in a separate test application (the testbed). SEC-04 (concurrent requests), SEC-05 (failure cleanup) and SEC-11 (connection reuse after a tenant switch) are verified on PostgreSQL and SQLite. They do not cover cache or queue work, which 0.1 does not isolate.
 
 ## What does not work yet
@@ -56,7 +56,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 - No isolation of the cache, queues and jobs, file storage, mail or sessions.
 - No shared-database or schema-per-tenant strategy.
 - No MySQL or MariaDB provisioning.
-- No central-only and tenant-only route middleware, no per-domain verification, no command to retry a tenant stuck in `provisioning`.
+- No central-only and tenant-only route middleware, no per-domain verification.
 
 The full list, with what to do about each, is in [limits-and-operations.md](crates/tenantkit/docs/limits-and-operations.md).
 

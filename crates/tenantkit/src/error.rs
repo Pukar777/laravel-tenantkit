@@ -116,6 +116,20 @@ pub enum TenancyError {
     #[error("provisioning failed: {0}")]
     Provisioning(String),
 
+    /// The tenant's database already exists and holds no tenantkit marker, so it is not proven
+    /// to be this tenant's (500). Nothing is reused or dropped.
+    #[error(
+        "the tenant database already exists and holds no tenantkit marker; it was not reused or dropped (see limits-and-operations.md, \"Provisioning\")"
+    )]
+    OrphanUnmarked,
+
+    /// The marker in the tenant's database names another tenant record (500). Nothing is reused
+    /// or dropped.
+    #[error(
+        "the marker in the tenant database belongs to another tenant record; it was not reused or dropped (see limits-and-operations.md, \"Provisioning\")"
+    )]
+    OrphanForeign,
+
     /// Running tenant migrations failed (500).
     #[error("tenant migration failed: {0}")]
     Migration(String),
@@ -150,7 +164,7 @@ impl From<laravel::Error> for TenancyError {
 impl TenancyError {
     /// A [`TenancyError::Provisioning`] from a driver, framework or I/O error. The text is
     /// scrubbed, so it never holds a connection URL, a password or SQL.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     pub(crate) fn provisioning_from(error: &dyn std::fmt::Display) -> Self {
         Self::Provisioning(scrub(&format!("{error:#}")))
     }
@@ -337,6 +351,8 @@ mod tests {
             ),
             (TenancyError::Database(String::new()), 500),
             (TenancyError::Provisioning(String::new()), 500),
+            (TenancyError::OrphanUnmarked, 500),
+            (TenancyError::OrphanForeign, 500),
             (TenancyError::Migration(String::new()), 500),
             (TenancyError::Registry(String::new()), 500),
             (TenancyError::Unsupported(String::new()), 500),

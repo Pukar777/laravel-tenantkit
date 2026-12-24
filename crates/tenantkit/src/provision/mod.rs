@@ -3,15 +3,32 @@
 //!
 //! # State machine
 //!
-//! `pending -> provisioning -> ready | failed`. Every step is idempotent, so a `failed` (or
-//! `pending`) tenant is resumed by running [`Provisioning::create`] again. A tenant left in
-//! `provisioning` by a crash answers [`TenancyError::Conflict`] until it is recovered by hand
-//! (0.1 has no retry command). The reason for a failure is logged, not stored.
+//! `pending -> provisioning -> ready | failed`. A run claims the tenant and then goes through the
+//! [`ProvisioningStep`]s: the database (with the marker that says whose it is), the database
+//! user (nothing yet), the tenant migrations, the [`TenantSeeder`] and `ready`. The row records
+//! the step, the scrubbed reason of a failure and how often the tenant was claimed.
+//!
+//! [`Provisioning::resume`] (or `tenants:provision`) continues a `pending` or `failed` tenant.
+//! One a crash left in `provisioning` is continued only by [`Provisioning::take_over`] (or
+//! `tenants:provision --force`), because a dead run cannot be told from a live one. Only the
+//! latest claim can write to the row, so two runs never both own a tenant.
+//!
+//! # Orphan databases
+//!
+//! A database that already exists is used only when the marker in it (the table `tenantkit_meta`)
+//! holds this tenant's id and token. An unmarked database is adopted only when it is empty and
+//! the row recorded that this record was creating it. Anything else is refused with
+//! [`TenancyError::OrphanUnmarked`] or [`TenancyError::OrphanForeign`], and nothing is ever
+//! dropped that does not carry the marker.
 
+mod marker;
 #[cfg(feature = "postgres")]
 mod postgres;
+mod run;
+mod seed;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+mod state;
 
 use std::sync::Arc;
 
@@ -22,15 +39,25 @@ pub use postgres::PostgresProvisioner;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteProvisioner;
 
+pub use seed::TenantSeeder;
+pub use state::{ProvisioningState, ProvisioningStep};
+
+use self::seed::Seeding;
+
 use crate::domain::DomainName;
 use crate::error::TenancyError;
+use crate::events::{DomainAdded, TenantCreated, emit};
 use crate::id::TenantId;
 use crate::migrate::TenantMigrator;
 use crate::registry::ConnectionRegistry;
 use crate::repository::TenantRepository;
 use crate::status::TenantStatus;
+use crate::tenancy::Tenancy;
 use crate::tenant::{NewTenant, Tenant};
 use crate::util::BoxFuture;
+
+/// The length of a provisioning token.
+const TOKEN_LENGTH: usize = 40;
 
 /// Creates and destroys the storage of tenants on one kind of database server.
 pub trait Provisioner: Send + Sync + 'static {
@@ -112,6 +139,7 @@ pub struct Provisioning {
     migrator: Arc<TenantMigrator>,
     registry: Arc<ConnectionRegistry>,
     allow_destructive: bool,
+    seeding: Option<Seeding>,
 }
 
 impl std::fmt::Debug for Provisioning {
@@ -139,57 +167,143 @@ impl Provisioning {
             migrator,
             registry,
             allow_destructive,
+            seeding: None,
         }
     }
 
+    /// Runs `seeder` on every tenant after its migrations, inside the scope `tenancy` enters for
+    /// that tenant. An application that uses the provider registers its seeder with
+    /// [`TenancyServiceProvider::seeder`](crate::TenancyServiceProvider::seeder) instead.
+    #[must_use]
+    pub fn with_seeder(mut self, seeder: Arc<dyn TenantSeeder>, tenancy: Arc<Tenancy>) -> Self {
+        self.seeding = Some(Seeding { seeder, tenancy });
+        self
+    }
+
     /// Creates the tenant, or resumes a `pending` or `failed` one, and drives it to `ready`:
-    /// central row (`pending`), `provisioning`, storage, tenant migrations, `ready`.
+    /// central row (`pending`), `provisioning`, storage, tenant migrations, seeder, `ready`.
     ///
-    /// When storage or migrations fail, the failure is logged, the tenant is marked `failed`
-    /// (never left `ready`) and the original error is returned. Running `create` again resumes
-    /// it.
+    /// When a step fails, the failure is logged, the tenant is marked `failed` (never left
+    /// `ready`) with the scrubbed reason, and the original error is returned. Running `create`
+    /// or [`resume`](Self::resume) again continues it.
+    ///
+    /// Events: [`TenantCreated`] for a new row, one
+    /// [`DomainAdded`] per domain attached, then
+    /// [`TenantProvisioned`](crate::events::TenantProvisioned) or
+    /// [`TenantProvisioningFailed`](crate::events::TenantProvisioningFailed).
     ///
     /// # Errors
     ///
     /// [`TenancyError::AlreadyExists`] for a `ready`, `suspended` or `deleted` tenant,
-    /// [`TenancyError::Conflict`] for a tenant being provisioned right now,
-    /// [`TenancyError::DomainTaken`] before anything is created, [`TenancyError::Registry`] when
-    /// the tenant's target would reach the central database (the tenant is marked `failed` and
-    /// no storage is created), and the provisioning or migration error otherwise.
+    /// [`TenancyError::Conflict`] for a tenant being provisioned right now or taken over by
+    /// another run, [`TenancyError::DomainTaken`] before anything is created,
+    /// [`TenancyError::Registry`] when the tenant's target would reach the central database (the
+    /// tenant is marked `failed` and no storage is created),
+    /// [`TenancyError::OrphanUnmarked`] or [`TenancyError::OrphanForeign`] when a database of
+    /// that name exists and is not this tenant's, and the provisioning, migration or seeder
+    /// error otherwise.
     pub async fn create(&self, request: CreateTenant) -> Result<Tenant, TenancyError> {
         let tenant = self.load_or_create(&request).await?;
-        let id = tenant.id.clone();
-        if !self
-            .repo
-            .transition(&id, tenant.status, TenantStatus::Provisioning)
-            .await?
-        {
-            return Err(TenancyError::Conflict);
-        }
-        let mut tenant = Tenant {
-            status: TenantStatus::Provisioning,
-            ..tenant
-        };
-        match self.provision(&tenant).await {
-            Ok(()) => {
-                tenant.status = TenantStatus::Ready;
-                Ok(tenant)
+        let state = self.state_of(&tenant.id).await?;
+        match state.status {
+            TenantStatus::Pending | TenantStatus::Failed => {
+                self.claim_and_run(tenant, &state).await
             }
-            Err(error) => {
-                self.mark_failed(&id, &error).await;
-                Err(error)
-            }
+            TenantStatus::Provisioning => Err(TenancyError::Conflict),
+            _ => Err(TenancyError::AlreadyExists),
         }
     }
 
-    /// Step 1: the existing tenant to resume, or a new `pending` one.
+    /// Continues a `pending` or `failed` tenant from the step it stopped at. A `ready` tenant is
+    /// returned as it is, with nothing run.
+    ///
+    /// A tenant in `provisioning` is refused: its run may still be alive. Only
+    /// [`take_over`](Self::take_over) continues it.
+    ///
+    /// # Errors
+    ///
+    /// [`TenancyError::TenantNotFound`] for an unknown tenant,
+    /// [`TenancyError::TenantUnavailable`] for a `suspended` or `deleted` one,
+    /// [`TenancyError::Conflict`] for a `provisioning` one or when another run claimed the tenant
+    /// first, and otherwise the errors of [`create`](Self::create).
+    pub async fn resume(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
+        self.resume_from(id, &[TenantStatus::Pending, TenantStatus::Failed])
+            .await
+    }
+
+    /// [`resume`](Self::resume) that also **takes over** a tenant in `provisioning`.
+    ///
+    /// **Call it only when you know the previous run is dead**, for example because its process
+    /// is gone. A run that is still alive is superseded: it can write nothing more to the row and
+    /// ends in [`TenancyError::Conflict`], but the migration or seeder it is running goes on
+    /// until then, beside the new one. Never call it to get past a `Conflict` from a request or
+    /// a retry loop.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`resume`](Self::resume), except that `provisioning` is not refused.
+    pub async fn take_over(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
+        use TenantStatus::{Failed, Pending, Provisioning};
+
+        self.resume_from(id, &[Pending, Failed, Provisioning]).await
+    }
+
+    /// [`resume`](Self::resume) of a tenant that is still `failed`.
+    pub(crate) async fn resume_failed(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
+        self.resume_from(id, &[TenantStatus::Failed]).await
+    }
+
+    async fn resume_from(
+        &self,
+        id: &TenantId,
+        claimable: &[TenantStatus],
+    ) -> Result<Tenant, TenancyError> {
+        let tenant = self
+            .repo
+            .find(id)
+            .await?
+            .ok_or(TenancyError::TenantNotFound)?;
+        let state = self.state_of(id).await?;
+        match state.status {
+            TenantStatus::Ready => Ok(Tenant {
+                status: TenantStatus::Ready,
+                ..tenant
+            }),
+            status @ (TenantStatus::Suspended | TenantStatus::Deleted) => {
+                Err(TenancyError::TenantUnavailable { status })
+            }
+            status if claimable.contains(&status) => self.claim_and_run(tenant, &state).await,
+            _ => Err(TenancyError::Conflict),
+        }
+    }
+
+    async fn state_of(&self, id: &TenantId) -> Result<ProvisioningState, TenancyError> {
+        self.repo
+            .provisioning_state(id)
+            .await?
+            .ok_or(TenancyError::TenantNotFound)
+    }
+
+    /// Claims the tenant in the state `seen` and runs the steps. Exactly one of two callers that
+    /// saw the same state gets the claim.
+    async fn claim_and_run(
+        &self,
+        tenant: Tenant,
+        seen: &ProvisioningState,
+    ) -> Result<Tenant, TenancyError> {
+        let new_token = laravel::str::random(TOKEN_LENGTH);
+        let claim = self
+            .repo
+            .claim_provisioning(&tenant.id, seen, &new_token)
+            .await?
+            .ok_or(TenancyError::Conflict)?;
+        self.run_claimed(tenant, claim).await
+    }
+
+    /// The existing tenant to resume, or a new `pending` one.
     async fn load_or_create(&self, request: &CreateTenant) -> Result<Tenant, TenancyError> {
         let Some(existing) = self.repo.find(&request.id).await? else {
-            let new = NewTenant {
-                data: request.data.clone(),
-                ..NewTenant::new(request.id.clone())
-            };
-            return self.repo.create(&new, &request.domains).await;
+            return self.register(request).await;
         };
         match existing.status {
             TenantStatus::Pending | TenantStatus::Failed => {
@@ -204,6 +318,27 @@ impl Provisioning {
         }
     }
 
+    /// Inserts the new tenant with its domains.
+    async fn register(&self, request: &CreateTenant) -> Result<Tenant, TenancyError> {
+        let new = NewTenant {
+            data: request.data.clone(),
+            ..NewTenant::new(request.id.clone())
+        };
+        let tenant = self.repo.create(&new, &request.domains).await?;
+        emit(TenantCreated {
+            id: tenant.id.clone(),
+        })
+        .await;
+        for domain in &request.domains {
+            emit(DomainAdded {
+                id: tenant.id.clone(),
+                domain: domain.clone(),
+            })
+            .await;
+        }
+        Ok(tenant)
+    }
+
     async fn attach_missing_domains(
         &self,
         id: &TenantId,
@@ -214,48 +349,14 @@ impl Provisioning {
             if !known.contains(domain) {
                 self.repo.add_domain(id, domain).await?;
                 known.push(domain.clone());
+                emit(DomainAdded {
+                    id: id.clone(),
+                    domain: domain.clone(),
+                })
+                .await;
             }
         }
         Ok(())
-    }
-
-    /// Steps 3 and 4: storage, migrations, then `provisioning -> ready`.
-    async fn provision(&self, tenant: &Tenant) -> Result<(), TenancyError> {
-        // A tenant whose target is refused (it would reach the central database) gets no storage.
-        self.registry.check_target(tenant)?;
-        self.provisioner.create(tenant).await?;
-        self.migrator.migrate(&Arc::new(tenant.clone())).await?;
-        let marked = self
-            .repo
-            .transition(&tenant.id, TenantStatus::Provisioning, TenantStatus::Ready)
-            .await?;
-        if marked {
-            Ok(())
-        } else {
-            Err(TenancyError::Conflict)
-        }
-    }
-
-    /// Step 5: logs the failure and marks the tenant `failed`. A failing transition is logged,
-    /// never hidden by replacing the original error.
-    async fn mark_failed(&self, id: &TenantId, error: &TenancyError) {
-        tracing::error!(tenant = %id, error = %error, "tenant provisioning failed");
-        let outcome = self
-            .repo
-            .transition(id, TenantStatus::Provisioning, TenantStatus::Failed)
-            .await;
-        match outcome {
-            Ok(true) => {}
-            Ok(false) => tracing::error!(
-                tenant = %id,
-                "tenant status changed while provisioning; it was not marked failed"
-            ),
-            Err(transition_error) => tracing::error!(
-                tenant = %id,
-                error = %transition_error,
-                "could not mark the tenant failed"
-            ),
-        }
     }
 
     /// Marks the tenant [`TenantStatus::Deleted`], forgets its pool, then destroys its storage.
@@ -263,13 +364,18 @@ impl Provisioning {
     /// id is never provisioned again. Retrying after a failed storage drop is safe: an already
     /// deleted row stays deleted and a missing database or file is not an error.
     ///
+    /// **A database that exists is dropped only when its marker proves it is this tenant's.** The
+    /// marker is read before anything changes, and again right before the drop.
+    ///
     /// # Errors
     ///
     /// [`TenancyError::Provisioning`] when destructive operations are disabled or `confirm` was
     /// made for another tenant, [`TenancyError::Registry`] when the tenant's target is refused
     /// (it would reach the central database), [`TenancyError::Conflict`] when the tenant is
-    /// being provisioned or its row changed concurrently, and the provisioner's error
-    /// otherwise. Nothing is dropped when any check fails.
+    /// being provisioned or its row changed concurrently,
+    /// [`TenancyError::OrphanUnmarked`] or [`TenancyError::OrphanForeign`] when the database is
+    /// not proven to be this tenant's, and the marker's or the provisioner's error otherwise.
+    /// Nothing is dropped when any check fails.
     pub async fn destroy(
         &self,
         tenant: &Tenant,
@@ -283,17 +389,58 @@ impl Provisioning {
         require_confirmation(confirm, &tenant.id)?;
         // Never drop what the tenant's target does not own (for example the central database).
         self.registry.check_target(tenant)?;
+        // A run in flight is a conflict before its storage is looked at.
+        self.refuse_provisioning(&tenant.id).await?;
+        // A refusal leaves the row as it is.
+        self.owned_storage(tenant).await?;
         // The row goes to `deleted` before the storage: from here on identification answers
         // 404, never a 500 on storage that is gone.
         self.mark_deleted(&tenant.id).await?;
-        // The pool goes first: nothing may keep serving a database that is about to disappear.
-        self.registry.forget(&tenant.id);
-        let destroyed = self.provisioner.destroy(tenant, confirm).await;
+        let destroyed = self.drop_owned(tenant, confirm).await;
         // A request that raced the destroy can have registered a pool in between. Forget it
         // too, so no pool outlives the storage it points at (it would be reused for a
         // re-provisioned tenant, whose target fingerprint is the same).
         self.registry.forget(&tenant.id);
         destroyed
+    }
+
+    async fn refuse_provisioning(&self, id: &TenantId) -> Result<(), TenancyError> {
+        match self.repo.find(id).await? {
+            Some(found) if found.status == TenantStatus::Provisioning => {
+                Err(TenancyError::Conflict)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the tenant has storage, after proving that the storage is this tenant record's.
+    async fn owned_storage(&self, tenant: &Tenant) -> Result<bool, TenancyError> {
+        if !self.provisioner.exists(tenant).await? {
+            return Ok(false);
+        }
+        let state = self.repo.provisioning_state(&tenant.id).await?;
+        let token = state.and_then(|state| state.token);
+        let proven = marker::prove(&self.registry, tenant, token.as_deref(), false).await;
+        if proven.is_err() {
+            self.registry.forget(&tenant.id);
+        }
+        proven.map(|()| true)
+    }
+
+    /// Drops the storage if there is one and it is still proven to be this tenant's.
+    async fn drop_owned(
+        &self,
+        tenant: &Tenant,
+        confirm: &DropConfirmation,
+    ) -> Result<(), TenancyError> {
+        // Proven again: this is the read the drop acts on. It uses the pool the first read used.
+        let present = self.owned_storage(tenant).await?;
+        // The pool goes before the drop: nothing may keep serving a database that disappears.
+        self.registry.forget(&tenant.id);
+        if !present {
+            return Ok(());
+        }
+        self.provisioner.destroy(tenant, confirm).await
     }
 
     /// Moves the tenant's row to [`TenantStatus::Deleted`]. A row that is already deleted (a

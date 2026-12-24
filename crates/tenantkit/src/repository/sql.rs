@@ -1,5 +1,6 @@
 //! [`SqlTenantRepository`]: the repository on the central database.
 
+mod provisioning;
 mod turns;
 
 use laravel::db::{self, Connection, Driver, Transaction};
@@ -11,6 +12,7 @@ use super::TenantRepository;
 use crate::domain::DomainName;
 use crate::error::TenancyError;
 use crate::id::TenantId;
+use crate::provision::{ProvisioningState, ProvisioningStep};
 use crate::status::{Strategy, TenantStatus};
 use crate::tenant::{NewTenant, Tenant};
 use crate::util::BoxFuture;
@@ -35,9 +37,9 @@ use crate::util::BoxFuture;
 /// request identification alike.
 ///
 /// The repository therefore queues its own central access in this process before it reaches the
-/// file: writes (`create`, `add_domain`, `transition`) take the turn exclusively, first-come
-/// first-served, and every read (`find`, `find_by_domain`, `all`, `domains_of` and the existence
-/// checks inside the writes) takes it shared. Reads run together and wait only for writes inside
+/// file: writes (`create`, `add_domain`, `transition` and the provisioning writes) take the turn
+/// exclusively, first-come first-served, and every read (`find`, `find_by_domain`, `all`,
+/// `domains_of`, `provisioning_state` and the existence checks inside the writes) takes it shared. Reads run together and wait only for writes inside
 /// the queue (the one in progress and those queued ahead of them), not for SQLite's lock polling.
 /// The queue is one per central connection name for the whole process, not per instance: every
 /// repository over the same name, clones and separately built ones alike, shares it. Postgres and
@@ -429,6 +431,40 @@ impl TenantRepository for SqlTenantRepository {
         to: TenantStatus,
     ) -> BoxFuture<'a, Result<bool, TenancyError>> {
         Box::pin(self.do_transition(id, from, to))
+    }
+
+    fn provisioning_state<'a>(
+        &'a self,
+        id: &'a TenantId,
+    ) -> BoxFuture<'a, Result<Option<ProvisioningState>, TenancyError>> {
+        Box::pin(self.do_provisioning_state(id))
+    }
+
+    fn claim_provisioning<'a>(
+        &'a self,
+        id: &'a TenantId,
+        seen: &'a ProvisioningState,
+        new_token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ProvisioningState>, TenancyError>> {
+        Box::pin(self.do_claim(id, seen, new_token))
+    }
+
+    fn record_step<'a>(
+        &'a self,
+        id: &'a TenantId,
+        claim: &'a ProvisioningState,
+        step: ProvisioningStep,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        Box::pin(self.do_record_step(id, claim, step))
+    }
+
+    fn finish_provisioning<'a>(
+        &'a self,
+        id: &'a TenantId,
+        claim: &'a ProvisioningState,
+        outcome: Result<(), &'a str>,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        Box::pin(self.do_finish(id, claim, outcome))
     }
 }
 

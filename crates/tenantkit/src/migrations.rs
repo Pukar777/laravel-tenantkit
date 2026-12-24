@@ -22,14 +22,15 @@ mod tests {
 
     const TENANTS: &str = "2026_12_08_000001_tenantkit_create_tenants_table";
     const DOMAINS: &str = "2026_12_08_000002_tenantkit_create_domains_table";
+    const PROVISIONING: &str = "2026_12_24_000001_tenantkit_add_provisioning_state_to_tenants";
 
     #[test]
-    fn central_migrations_has_exactly_the_two_named_migrations() {
+    fn central_migrations_has_exactly_the_three_named_migrations() {
         let migrations = central_migrations();
 
         let names: Vec<&str> = migrations.by_name().keys().copied().collect();
 
-        assert_eq!(names, [TENANTS, DOMAINS]);
+        assert_eq!(names, [TENANTS, DOMAINS, PROVISIONING]);
     }
 
     #[test]
@@ -37,7 +38,7 @@ mod tests {
         let migrations = central_migrations();
         let by_name = migrations.by_name();
 
-        for name in [TENANTS, DOMAINS] {
+        for name in [TENANTS, DOMAINS, PROVISIONING] {
             let migration = by_name.get(name).expect("registered by name");
             // The step is private; the derived `Debug` names its variant
             // (laravel-rust-database 0.5.0, `db/migrations.rs`, `Migration` and `Step`).

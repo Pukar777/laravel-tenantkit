@@ -86,7 +86,7 @@ async fn tenant_migrations_never_touch_the_central_database(app: Application) {
         .iter()
         .map(|row| row.try_get::<String>("migration").unwrap())
         .collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.len(), 3, "{names:?}");
     assert!(
         names.iter().all(|name| name.contains("_tenantkit_")),
         "{names:?}"
