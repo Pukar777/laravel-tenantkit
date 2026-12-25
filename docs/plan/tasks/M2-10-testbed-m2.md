@@ -43,3 +43,7 @@ The M2 exit criteria, black-box:
 
 ## Out of scope
 Shared-database strategies (M3), automatic job binding (M4), commits.
+
+## Added 2026-12-25 (from M2-08)
+1. Run the testbed once with the lookup cache on and a real Redis: suspend, activate, domain removal, and Redis stopped and paused. CI has no real-Redis test yet; propose one.
+2. Path tenants work only on routes under `/{tenant}`, and `identify_tenant` must then be route middleware. Mark every testbed route with `tenant_only` or `central_only` and add the route-walking test from `limits-and-operations.md`.

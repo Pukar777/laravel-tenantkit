@@ -51,3 +51,9 @@ SEC-09 (host conformance list in ADR-0006 consequences), SEC-04, INV-3.
 
 ## Out of scope
 TLS and certificates, wildcard DNS, commits.
+
+## Added 2026-12-25 (from M2-08)
+1. `TenantRepository::remove_domain` exists and is fenced; the command and the `DomainRemoved` event are this step's. It answers `Ok(false)` for a tenant that does not own the domain **and** for a `deleted` tenant: the command must tell the two apart for the operator.
+2. The domain commands call `invalidate_lookups()` after a change and report a failure as `tenants:suspend` does (`commands/lifecycle.rs`, `drop_lookups`).
+3. The gate decides per request whether a host is known. Decide whether it may use the lookup cache (`repository/cached.rs`, crate-private `Lookup`). It must not cost a second lookup per request, and a cache problem must never let an unknown host pass.
+4. Files near the 800-line limit: `repository/sql.rs`, `error.rs`, `boot/tests.rs`, `registry/mod.rs`. Put new code in new modules.
