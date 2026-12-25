@@ -32,6 +32,14 @@ pub enum TenancyError {
     )]
     PathWithoutRoute,
 
+    /// The tenant lookup cache could not be invalidated (503): cached lookups may be stale for
+    /// at most `TENANCY_LOOKUP_CACHE_TTL`. Only
+    /// [`invalidate_lookups`](crate::TenantRepository::invalidate_lookups) returns it; a write
+    /// never fails because of the cache.
+    #[error("the tenant lookup cache could not be invalidated")]
+    #[status(503)]
+    LookupCacheUnavailable,
+
     /// A string is not a valid [`TenantId`](crate::TenantId) (422). `reason` is a fixed text; the
     /// rejected input is never included.
     #[error("invalid tenant id: {reason}")]
@@ -321,6 +329,33 @@ pub enum BootCheckError {
         /// Name of the service that could not be built.
         service: &'static str,
     },
+
+    /// `TENANCY_LOOKUP_CACHE_TTL` is above 0 and the cache store may not hold tenant lookups.
+    #[error(
+        "the cache store `{store}` cannot hold tenant lookups: set TENANCY_LOOKUP_CACHE_STORE to a `redis` store (`memory` is accepted only when APP_ENV is local or testing), or set TENANCY_LOOKUP_CACHE_TTL=0"
+    )]
+    LookupCacheStoreRefused {
+        /// Name of the refused store.
+        store: String,
+    },
+
+    /// The lookup cache is on and the application has no key to encrypt its entries with.
+    #[error(
+        "the tenant lookup cache encrypts its entries and needs APP_KEY; set it, or set TENANCY_LOOKUP_CACHE_TTL=0"
+    )]
+    LookupCacheKeyMissing,
+
+    /// The lookup cache is on and the application's `dyn TenantRepository` does not fence it.
+    #[error(
+        "the tenant lookup cache needs the provider's repository, which invalidates it on every write; remove the application's own `dyn TenantRepository` binding, or set TENANCY_LOOKUP_CACHE_TTL=0"
+    )]
+    LookupCacheRepositoryUnfenced,
+
+    /// A lifetime of the lookup cache is out of range.
+    #[error(
+        "TENANCY_LOOKUP_CACHE_TTL must be at most 3600 seconds and TENANCY_LOOKUP_CACHE_NEGATIVE_TTL at most 60 seconds"
+    )]
+    LookupCacheTtlInvalid,
 }
 
 #[cfg(test)]
@@ -381,6 +416,7 @@ mod tests {
             (TenancyError::Unsupported(String::new()), 500),
             (TenancyError::Config(String::new()), 500),
             (TenancyError::PathWithoutRoute, 500),
+            (TenancyError::LookupCacheUnavailable, 503),
             (TenancyError::Boot(boot()), 500),
         ];
         for (error, expected) in cases {
@@ -467,13 +503,17 @@ mod tests {
         ));
     }
 
-    const ALL: [&str; 12] = [
+    const ALL: [&str; 16] = [
         "AuthorizerMissing",
         "CacheConnectionNotCentral",
         "CacheLockConnectionNotCentral",
         "CentralConnectionMissing",
         "CentralDomainsMissing",
         "DefaultConnectionNotCentral",
+        "LookupCacheKeyMissing",
+        "LookupCacheRepositoryUnfenced",
+        "LookupCacheStoreRefused",
+        "LookupCacheTtlInvalid",
         "MiddlewareServiceUnavailable",
         "QueueConnectionNotCentral",
         "SessionConnectionNotCentral",
@@ -500,6 +540,10 @@ mod tests {
             BootCheckError::SuspendedStatusInvalid => "SuspendedStatusInvalid",
             BootCheckError::AuthorizerMissing { .. } => "AuthorizerMissing",
             BootCheckError::MiddlewareServiceUnavailable { .. } => "MiddlewareServiceUnavailable",
+            BootCheckError::LookupCacheStoreRefused { .. } => "LookupCacheStoreRefused",
+            BootCheckError::LookupCacheKeyMissing => "LookupCacheKeyMissing",
+            BootCheckError::LookupCacheRepositoryUnfenced => "LookupCacheRepositoryUnfenced",
+            BootCheckError::LookupCacheTtlInvalid => "LookupCacheTtlInvalid",
         }
     }
 
@@ -585,6 +629,31 @@ mod tests {
                     "header",
                     "TenancyServiceProvider::authorizer",
                     "TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV",
+                ],
+            ),
+            (
+                BootCheckError::LookupCacheStoreRefused { store: "s".into() },
+                &[
+                    "TENANCY_LOOKUP_CACHE_STORE",
+                    "redis",
+                    "TENANCY_LOOKUP_CACHE_TTL=0",
+                ],
+            ),
+            (
+                BootCheckError::LookupCacheKeyMissing,
+                &["APP_KEY", "TENANCY_LOOKUP_CACHE_TTL=0"],
+            ),
+            (
+                BootCheckError::LookupCacheRepositoryUnfenced,
+                &["dyn TenantRepository", "TENANCY_LOOKUP_CACHE_TTL=0"],
+            ),
+            (
+                BootCheckError::LookupCacheTtlInvalid,
+                &[
+                    "TENANCY_LOOKUP_CACHE_TTL",
+                    "TENANCY_LOOKUP_CACHE_NEGATIVE_TTL",
+                    "3600",
+                    "60",
                 ],
             ),
         ]

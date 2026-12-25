@@ -15,7 +15,9 @@ use crate::tenant::Tenant;
 /// What follows **every** attempted write of a tenant's status, a failed one included: the
 /// write can have been committed even when its answer was lost.
 ///
-/// Anything that caches a tenant record must drop it here, not on the events.
+/// The lookup cache is not dropped here but by the repository that writes, so that every writer
+/// drops it (`repository/fence.rs`). Anything else that caches a tenant record must drop it
+/// here, not on the events.
 pub(crate) fn after_write(registry: &ConnectionRegistry, id: &TenantId, forget: bool) {
     if forget {
         registry.forget(id);
@@ -60,6 +62,12 @@ impl DeleteConfirmation {
 }
 
 /// Suspends, activates and deletes tenants.
+///
+/// With the lookup cache on, a change drops the cached lookups. A cache outage does not stop or
+/// fail the change; it is only logged, and lookups may be stale for at most
+/// `TENANCY_LOOKUP_CACHE_TTL`. To learn of that, call
+/// [`TenantRepository::invalidate_lookups`](crate::TenantRepository::invalidate_lookups) after
+/// the change and handle its error.
 ///
 /// | from | [`suspend`](Self::suspend) | [`activate`](Self::activate) | [`delete`](Self::delete) |
 /// |---|---|---|---|

@@ -254,7 +254,7 @@ Every other move is refused with a message naming the two statuses, and a tenant
 - **Jobs.** Store a `TenantRef` in the job and call `tenancy::run_active(&self.tenant, async { .. }).await??` in `handle`. A refusal is the job's error. A job runs once by default; with more tries, each attempt is gated again, and `Attempt::fail` ends it.
 - **Scheduled tasks.** In a `schedule.call(..)` closure, call `run_active` for each tenant and skip `TenantSuspended`, `TenantUnavailable` and `TenantNotFound`. `schedule.command(..)` starts a new process, so that command must use `run_active` itself.
 - **Central code can still read a suspended or deleted tenant**: `tenancy::central(async { repo.find(&id).await })`.
-- `run_active` reads the row again on every call, whatever your record says. Inside one tenant's scope it refuses to switch to another; wrap it in `tenancy::central` to switch on purpose.
+- `run_active` reads the row again on every call, never the lookup cache, whatever your record says. Inside one tenant's scope it refuses to switch to another; wrap it in `tenancy::central` to switch on purpose.
 
 ### What suspending does not stop
 
@@ -268,7 +268,7 @@ The check is made when work **starts**.
 ### Deleting
 
 - The row stays as a tombstone. **A deleted id is never used again**: `create` refuses it and `resume` does not continue it. Never delete a row of `tenants` by hand: tenantkit relies on a row staying with its id.
-- Its domains stay assigned to it: they answer 404, and no other tenant can take them.
+- **Its domains stay assigned to it**: they answer 404, and no other tenant can take them. `remove_domain` answers `Ok(false)` for a `deleted` tenant.
 - Without `--drop-database` the database is kept, and you can drop it later with `tenants:delete <id> --confirm=<id> --drop-database`.
 - **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, the drop is refused and the row and the database stay as they are. Deleting without the drop is still possible.
 - The row becomes `deleted` **before** the database goes, so identification answers 404 and never a 500 on storage that is gone. If the drop then fails, the tenant stays `deleted` with its data: run the same command again. Two drops of the same tenant at once can end with a connection error for one of them although the database is gone: run it again.
@@ -278,6 +278,69 @@ The check is made when work **starts**.
 - Enable the drop for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that drops, never in a committed env file, a test setup or a script. The confirmation and the variable guard against a slip; they do not authenticate anybody.
 - Rare leftovers, to check by hand: a run that was taken over and is still alive can create an empty, unmarked database after the drop; a SQLite drop that failed half way can leave `<id>.sqlite-wal` or `-shm`, which a retry does not remove; a `tenants:migrate` that is running while its tenant is deleted fails.
 - `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant. It drops a database only while the tenant's row is `deleted` (the call marks it `deleted` first). For an id without a row it marks, announces and drops nothing, also when the id is created while the call runs; with no database either, it returns `Ok`.
+
+## The lookup cache
+
+Off by default (`TENANCY_LOOKUP_CACHE_TTL=0`). Without it, identification asks the central database for every request: one indexed query, a join for a custom domain. Turn it on to take that load off the central database, not to make requests faster; a hit still costs a cache round trip and a decryption.
+
+To turn it on you need:
+
+- the `redis` feature of tenantkit and a `redis` cache store (`CACHE_STORE=redis`, or `TENANCY_LOOKUP_CACHE_STORE`). `memory` is accepted in `local` and `testing`, for one process. A build without the feature boots, but every cache operation fails;
+- `APP_KEY`: entries are encrypted with it, so the store holds no readable status or tenant `data`;
+- the provider's own `dyn TenantRepository`.
+
+Boot checks the configured store by its kind. A driver you register under the name `redis` or `memory`, or a store you add to the `CacheManager` in code, replaces the built-in one, and boot cannot see that.
+
+### What is cached, and what is not
+
+Identification's two lookups, by id and by domain, including "no such tenant" (for `TENANCY_LOOKUP_CACHE_NEGATIVE_TTL`, and at most 1000 new misses in one such period, so made-up hosts cannot fill the store). Everything else reads the row: `tenancy::run_active`, `Lifecycle`, provisioning, the checks before a database is dropped, the commands and your own calls of the repository. A lookup inside a transaction on the central connection neither reads nor fills the cache.
+
+### How it is invalidated
+
+Every write through the bound `dyn TenantRepository` drops **all** cached lookups: create, add or remove a domain, a status change, a provisioning claim and its end. A write that takes access away (removing a domain, or a status change away from `ready`) also keeps identification off the cache for 60 seconds, from before the write. Inside your own central transaction the entries are dropped after the commit.
+
+**After a change that does not go through that repository**, raw SQL for example, call `invalidate_lookups()` on the bound repository once the change is committed. Without it the old answer can be served for `TENANCY_LOOKUP_CACHE_TTL`.
+
+### How stale an answer can be
+
+| Case | What can still be stale |
+|---|---|
+| A write returns and the cache answered | Nothing: the next lookup sees it. |
+| A write that takes access away, and the process dies, the call is cancelled, the last cache write fails or the database's answer to the commit is lost | Nothing, if the commit happened within 60 seconds of the start of the write. Else at most `TENANCY_LOOKUP_CACHE_TTL`. |
+| The same, and Redis **evicts** the 60-second `hold` key meanwhile | At most `TENANCY_LOOKUP_CACHE_TTL`. |
+| The cache cannot be written before such a write | Nothing, if the cache takes the write after it. Else at most `TENANCY_LOOKUP_CACHE_TTL`. |
+| The second row, on **Redis Cluster** | At most `TENANCY_LOOKUP_CACHE_TTL`, even within the 60 seconds: the keys are on different nodes and are not read together, so a lookup can miss the `hold` key and still store the old row. |
+| A write inside your transaction | Nothing once `commit()` returns `Ok`. Before it, the old row is the committed one. When the entries are not dropped after the commit, this is the second row, or for a change that only grants access the row on a lost last write. That happens when the process dies, when the application shuts down during `commit()`, or when `commit()` returns an `AfterCommitError` (an after-commit callback failed, and those registered after it did not run). **Call `invalidate_lookups()` after such a `commit()`.** |
+| The transaction rolls back | Nothing changed. |
+| The last cache write is lost after a change that only grants access (create, activate, add a domain) | Only refusals: unknown for at most the negative lifetime, not ready for at most `TENANCY_LOOKUP_CACHE_TTL`. |
+| A writer that does not invalidate (a process with the cache off, an older release, raw SQL), or a Redis failover that loses the last writes | At most `TENANCY_LOOKUP_CACHE_TTL`. |
+
+### When the cache is down
+
+- A lookup asks the database. An outage never becomes "not found", never the central application and never another tenant.
+- **A write is never refused** because of the cache: a tenant can always be suspended. The failure is logged at `error`, and cached lookups may serve the old state for at most `TENANCY_LOOKUP_CACHE_TTL` once the cache answers again.
+- `tenants:suspend`, `tenants:activate` and `tenants:delete` drop the lookups once more after the change. When that fails they say that the change was saved, and exit 1. Run the same command again when the cache is back: it reports that nothing is left to change, drops the lookups and still exits 1.
+- Code that calls `Lifecycle` or changes rows itself, and must know, calls `invalidate_lookups()` and handles `TenancyError::LookupCacheUnavailable` (503).
+- A caller waits at most 2 seconds for each cache operation, and a call makes up to three of them. The worst delays a silent cache adds:
+
+  | Call | Delay |
+  |---|---|
+  | A lookup whose read gets no answer | 2 seconds |
+  | A lookup whose steps each answer just in time | just under 6 seconds |
+  | `Lifecycle::suspend`, or `remove_domain` | 6 seconds |
+  | `tenants:suspend` | 8 seconds |
+
+- An operation that was given up on goes on in the background, for at most 30 seconds, until the framework's Redis response timeout (5 seconds by default) drops a connection that went silent. With the default, about three lookups take 2 seconds and the next ones are fast again. **If you turn that response timeout off, or set it to 30 seconds or more, a silent connection is never dropped**: every cache operation on it fails after 2 seconds until the connection closes.
+
+### Operating it
+
+- **Every process needs the same cache settings**: web, queue workers, the scheduler and the console. A process with the cache off does not invalidate. While a rolling deploy turns it on, changes made by old processes are seen after at most `TENANCY_LOOKUP_CACHE_TTL`.
+- **Applications (and environments) that share a Redis database need different `CACHE_PREFIX` values.** With the same prefix and `APP_KEY` one would answer with the other's tenants.
+- Every write drops everything, so a busy signup flow lowers the hit rate. Every write that takes access away turns the cache off for the whole fleet for 60 seconds.
+- With the central database down, cached tenants keep passing identification until their entries expire.
+- Somebody who can write to your Redis can replay entries your application wrote, for at most their lifetime. Entries cannot be forged or moved to another host or id.
+- A request that already passed identification is not stopped by a suspend, with or without the cache.
+- The keys start with `tenantkit:lookup:v1:` and end in tenant ids and hosts. tenantkit logs neither, but the framework's `debug`-level cache events name keys.
 
 ## Migrations
 
@@ -364,6 +427,7 @@ The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
 9. `TENANCY_ALLOW_DESTRUCTIVE` stays `false` except while you drop a tenant's database.
 10. You have tested a tenant create, a tenant migration and a recovery from `provisioning` on a copy of your setup.
 11. With header or path identification: every tenant route has authentication and then `identify_tenant`, your authorizer denies a non-member, and `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` is unset.
+12. With the lookup cache on: every process has the same `TENANCY_LOOKUP_CACHE_*` settings, the `CACHE_PREFIX` is this application's own, and code that changes `tenants` or `domains` with raw SQL calls `invalidate_lookups()`.
 
 ## Known gaps in this guide
 

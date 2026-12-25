@@ -57,6 +57,12 @@ pub(crate) fn is_deleted(tenant: &Tenant) -> bool {
     tenant.status == TenantStatus::Deleted
 }
 
+/// Whether leaving `from` can take access away, which the lookup cache must treat with more
+/// care than a change that only grants it: only a `ready` tenant is served.
+pub(crate) fn removes_access(from: TenantStatus) -> bool {
+    from == TenantStatus::Ready
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -69,7 +75,7 @@ mod tests {
 
     /// The files that may look at a tenant's status, each with the reason. Everything else asks
     /// [`gate`] or [`is_deleted`].
-    const MAY_CHECK_STATUS: [(&str, &str); 8] = [
+    const MAY_CHECK_STATUS: [(&str, &str); 9] = [
         ("gate.rs", "the gate itself"),
         ("tenant.rs", "a test-only constructor builds a ready tenant"),
         (
@@ -82,6 +88,10 @@ mod tests {
         ),
         ("provision/run.rs", "the statuses a run writes"),
         ("repository/sql.rs", "reads and writes the status column"),
+        (
+            "repository/sql/domains.rs",
+            "the write guard that keeps a deleted tenant's domains",
+        ),
         (
             "repository/sql/provisioning.rs",
             "the compare-and-swap of a claim",

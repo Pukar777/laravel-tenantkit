@@ -23,6 +23,9 @@ tenantkit reads its settings from the environment when the application starts. A
 | `TENANCY_SUSPENDED_STATUS` | `403` or `503` | `403` | The HTTP status a `suspended` tenant is answered with. Any other value stops boot (`SuspendedStatusInvalid`). | `503` |
 | `TENANCY_INSTALL_MIDDLEWARE` | boolean | `true` | Whether the provider installs the identification middleware. With `false` nothing identifies tenants: every request runs in no scope and your application owns identification. A gated application never gets the global middleware (see "Header and path identification"). | `true` |
 | `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` | boolean | `false` | **Local development and tests only.** Lets header and path resolvers run without an authorizer, so any client can pick any tenant. It works only when `APP_ENV` is `local` or `testing`. With an authorizer it does nothing. | `false` |
+| `TENANCY_LOOKUP_CACHE_TTL` | seconds | `0` (off) | How long identification may answer from the tenant lookup cache; at most `3600`. It is also the longest a stale answer can live when an invalidation is lost. Read "The lookup cache" in [limits-and-operations.md](limits-and-operations.md) before you turn it on; `30` is a reasonable start. | `30` |
+| `TENANCY_LOOKUP_CACHE_NEGATIVE_TTL` | seconds | `5` | How long "there is no such tenant" is cached; at most `60`, `0` caches no misses, and never longer than `TENANCY_LOOKUP_CACHE_TTL`. | `5` |
+| `TENANCY_LOOKUP_CACHE_STORE` | cache store name | the default store (`CACHE_STORE`) | The store of the lookup cache. It must be a `redis` store; `memory` is accepted only when `APP_ENV` is `local` or `testing`. | `redis` |
 
 Notes on single variables:
 
@@ -188,6 +191,10 @@ The checks run in the order of this table. No error text contains a connection U
 | `AuthorizerMissing` | no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one) | A header or path resolver, or `authorize_trusted_resolutions`, is configured without an authorizer. Register one with `.authorizer(..)`. |
 | `SuspendedStatusInvalid` | TENANCY_SUSPENDED_STATUS must be 403 or 503; set it to one of the two, or leave it unset for 403 | The variable is another number. A value that is not a number stops startup earlier, in the framework's own configuration check. |
 | `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, "Boot errors") | A service the middleware needs failed to build. The cause is in the error log line just above, with credentials and SQL removed. The usual cause is an invalid `TENANCY_CENTRAL_DOMAINS` entry. In a gated application, also check the name given to `header_resolver`: it must be a valid HTTP header name. |
+| `LookupCacheTtlInvalid` | TENANCY_LOOKUP_CACHE_TTL must be at most 3600 seconds and TENANCY_LOOKUP_CACHE_NEGATIVE_TTL at most 60 seconds | A lifetime of the lookup cache is out of range. Lower it. |
+| `LookupCacheStoreRefused` | the cache store `{store}` cannot hold tenant lookups: set TENANCY_LOOKUP_CACHE_STORE to a `redis` store (`memory` is accepted only when APP_ENV is local or testing), or set TENANCY_LOOKUP_CACHE_TTL=0 | The store is not defined, or is a `database`, `failover`, `discard` or custom store (a tenant-scoped store among them), or `memory` outside `local` and `testing`. |
+| `LookupCacheKeyMissing` | the tenant lookup cache encrypts its entries and needs APP_KEY; set it, or set TENANCY_LOOKUP_CACHE_TTL=0 | The application has no key. |
+| `LookupCacheRepositoryUnfenced` | the tenant lookup cache needs the provider's repository, which invalidates it on every write; remove the application's own `dyn TenantRepository` binding, or set TENANCY_LOOKUP_CACHE_TTL=0 | The application binds its own repository, whose writes would not invalidate the cache. |
 
 `{found:?}` prints `None` when the variable is unset. The queue, cache and session variables must equal the central connection's name; the name is not checked against anything else.
 
@@ -212,6 +219,7 @@ Warnings are logged at `warn` level and never stop boot.
 |---|---|---|
 | `NoCentralDomains` | `TENANCY_CENTRAL_DOMAINS` is empty and `TENANCY_INSTALL_MIDDLEWARE=false` | no central domain is configured (TENANCY_CENTRAL_DOMAINS): no host is served as the central application |
 | `UnauthorizedUntrustedResolvers` | header or path resolvers run without an authorizer: `APP_ENV` is `local` or `testing` and `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true` | untrusted resolvers run without an authorizer, so any client can pick any tenant (TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV, for development only) (with a `resolvers` field) |
+| `LookupCacheProcessLocal` | the lookup cache is on a `memory` store (`local` or `testing`) | the tenant lookup cache is on a memory store, which other processes do not see: use it with one process only |
 | `CapacityBelowExpected` | `TENANCY_EXPECTED_ACTIVE_TENANTS` is larger than the capacity | the tenant pool capacity is below the expected number of active tenants; raise TENANCY_MAX_ACTIVE_POOLS or the connection budget (with `capacity` and `expected` fields) |
 
 ## Where the settings are read

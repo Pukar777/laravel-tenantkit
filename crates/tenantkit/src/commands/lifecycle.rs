@@ -1,4 +1,8 @@
 //! `tenants:suspend`, `tenants:activate` and `tenants:delete`.
+//!
+//! After a change each drops the cached tenant lookups once more
+//! ([`TenantRepository::invalidate_lookups`]) and, unlike the write itself, says when that
+//! failed: the change is saved, the command exits 1, and running it again drops them.
 
 use laravel::console::{Console, clap};
 use laravel::container::Inject;
@@ -25,13 +29,14 @@ impl SuspendTenantCommand {
         self,
         console: &mut Console,
         lifecycle: Inject<Lifecycle>,
+        repository: Inject<dyn TenantRepository>,
     ) -> laravel::Result<u8> {
         match lifecycle.suspend(&self.id).await {
             Ok(()) => {
                 console.success(format!("Tenant `{}` is suspended.", self.id));
-                Ok(0)
+                Ok(drop_lookups(console, &*repository).await)
             }
-            Err(error) => report(console, &lifecycle, &self.id, error).await,
+            Err(error) => report(console, &lifecycle, &*repository, &self.id, error).await,
         }
     }
 }
@@ -50,6 +55,7 @@ impl ActivateTenantCommand {
         self,
         console: &mut Console,
         lifecycle: Inject<Lifecycle>,
+        repository: Inject<dyn TenantRepository>,
     ) -> laravel::Result<u8> {
         let id = self.id;
         match lifecycle.activate(&id).await {
@@ -59,9 +65,9 @@ impl ActivateTenantCommand {
                     "tenant migrations released while it was suspended were not applied: run \
                      tenants:migrate --tenant {id}"
                 ));
-                Ok(0)
+                Ok(drop_lookups(console, &*repository).await)
             }
-            Err(error) => report(console, &lifecycle, &id, error).await,
+            Err(error) => report(console, &lifecycle, &*repository, &id, error).await,
         }
     }
 }
@@ -105,19 +111,36 @@ impl DeleteTenantCommand {
                     false => "is deleted. Its database was kept.",
                 };
                 console.success(format!("Tenant `{id}` {fate}"));
-                Ok(0)
+                Ok(drop_lookups(console, &*repository).await)
             }
             Err(error) if self.drop_database => {
                 let found = repository.find(&id).await;
                 if matches!(&found, Ok(Some(tenant)) if is_deleted(tenant)) {
+                    // The row did change, so its cached lookups must go.
+                    drop_lookups(console, &*repository).await;
                     report_failed_drop(console, &id, &error)
                 } else {
-                    report(console, &lifecycle, &id, error).await
+                    report(console, &lifecycle, &*repository, &id, error).await
                 }
             }
-            Err(error) => report(console, &lifecycle, &id, error).await,
+            Err(error) => report(console, &lifecycle, &*repository, &id, error).await,
         }
     }
+}
+
+/// Drops the cached tenant lookups after a saved change, and returns the exit status. Without
+/// a lookup cache there is nothing to do.
+async fn drop_lookups(console: &mut Console, repository: &dyn TenantRepository) -> u8 {
+    let Err(error) = repository.invalidate_lookups().await else {
+        return 0;
+    };
+    console.error(scrub(&error.to_string()));
+    console.error(
+        "the change was saved, but cached tenant lookups may serve the old state for at most \
+         TENANCY_LOOKUP_CACHE_TTL seconds; when the cache works again, run this command again \
+         to drop them",
+    );
+    FAILED
 }
 
 /// A lifecycle command's failure. `Conflict` gets its own text: these commands take no run
@@ -125,9 +148,20 @@ impl DeleteTenantCommand {
 async fn report(
     console: &mut Console,
     lifecycle: &Lifecycle,
+    repository: &dyn TenantRepository,
     id: &TenantId,
     error: TenancyError,
 ) -> laravel::Result<u8> {
+    // The tenant is already where the command would put it: this may be the second run after a
+    // failed invalidation, so drop the lookups again.
+    let already = matches!(error, TenancyError::InvalidTransition { from, to } if from == to);
+    if already && repository.fences_lookups() {
+        let status = fail(console, error)?;
+        if drop_lookups(console, repository).await == 0 {
+            console.error("cached lookups were dropped");
+        }
+        return Ok(status);
+    }
     if !matches!(error, TenancyError::Conflict) {
         return fail(console, error);
     }

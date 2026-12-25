@@ -71,6 +71,7 @@ impl Case {
             untrusted_resolvers: &[],
             authorizer: false,
             authorize_trusted: false,
+            repository_fences_lookups: true,
         })
     }
 

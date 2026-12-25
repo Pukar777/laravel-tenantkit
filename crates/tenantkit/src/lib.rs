@@ -32,7 +32,7 @@
 //! | `postgres` | PostgreSQL provisioning (`CREATE DATABASE`, `DROP DATABASE`), the advisory migration lock and a `postgres://` template. Enables `laravel-rust/database-postgres`. |
 //! | `sqlite` | SQLite provisioning (one file per tenant) and the file migration lock. Enables `laravel-rust/database-sqlite`. |
 //! | `mysql` | Reserved. It only enables `laravel-rust/database-mysql` so the crate compiles. A MySQL or MariaDB template is refused at boot with [`BootCheckError::TemplateConnectionUnusable`]. |
-//! | `redis` | Reserved. It only enables `laravel-rust/redis`. Nothing in tenantkit uses Redis yet. |
+//! | `redis` | Enables `laravel-rust/redis`, which the optional tenant lookup cache needs outside `local` and `testing` (`TENANCY_LOOKUP_CACHE_TTL`). |
 //! | `s3` | Reserved. It only enables `laravel-rust/s3`. Nothing in tenantkit uses S3 yet. |
 //!
 //! ## Quick start

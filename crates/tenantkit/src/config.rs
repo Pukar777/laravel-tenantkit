@@ -95,6 +95,26 @@ pub struct TenancyConfig {
         default = false
     )]
     pub allow_unauthorized_untrusted_resolvers_in_dev: bool,
+
+    /// How long identification may answer from the lookup cache, in seconds. Env
+    /// `TENANCY_LOOKUP_CACHE_TTL`. Default 0: the cache is **off**. At most 3600.
+    ///
+    /// It is also the longest a stale answer can live when an invalidation is lost; see
+    /// `docs/limits-and-operations.md`.
+    #[env("TENANCY_LOOKUP_CACHE_TTL", seconds, default = 0)]
+    pub lookup_cache_ttl: ExactDuration,
+
+    /// How long "there is no such tenant" is cached, in seconds. Env
+    /// `TENANCY_LOOKUP_CACHE_NEGATIVE_TTL`. Default 5; 0 caches no misses; at most 60. Never
+    /// longer than [`lookup_cache_ttl`](Self::lookup_cache_ttl).
+    #[env("TENANCY_LOOKUP_CACHE_NEGATIVE_TTL", seconds, default = 5)]
+    pub lookup_cache_negative_ttl: ExactDuration,
+
+    /// The cache store of the lookup cache. Env `TENANCY_LOOKUP_CACHE_STORE`. Unset means the
+    /// application's default store. It must be a `redis` store (`memory` is accepted only in
+    /// `local` and `testing`).
+    #[env("TENANCY_LOOKUP_CACHE_STORE")]
+    pub lookup_cache_store: Option<String>,
 }
 
 impl TenancyConfig {
@@ -216,6 +236,12 @@ mod tests {
         assert_eq!(config.suspended_status, 403);
         assert!(config.install_middleware);
         assert!(!config.allow_unauthorized_untrusted_resolvers_in_dev);
+        assert!(
+            config.lookup_cache_ttl.is_zero(),
+            "the cache is off by default"
+        );
+        assert_eq!(config.lookup_cache_negative_ttl, Duration::from_secs(5));
+        assert_eq!(config.lookup_cache_store, None);
     }
 
     #[test]
@@ -295,6 +321,9 @@ mod tests {
             ("TENANCY_POOL_IDLE_TIMEOUT", "30"),
             ("TENANCY_MAX_ACTIVE_POOLS", "7"),
             ("TENANCY_ALLOW_DESTRUCTIVE", "true"),
+            ("TENANCY_LOOKUP_CACHE_TTL", "30"),
+            ("TENANCY_LOOKUP_CACHE_NEGATIVE_TTL", "0"),
+            ("TENANCY_LOOKUP_CACHE_STORE", "redis"),
         ]
         .into_iter()
         .collect();
@@ -307,6 +336,9 @@ mod tests {
         assert_eq!(config.pool_idle_timeout, Duration::from_secs(30));
         assert_eq!(config.max_active_pools, Some(7));
         assert!(config.allow_destructive);
+        assert_eq!(config.lookup_cache_ttl, Duration::from_secs(30));
+        assert!(config.lookup_cache_negative_ttl.is_zero());
+        assert_eq!(config.lookup_cache_store.as_deref(), Some("redis"));
         // Untouched fields keep their defaults.
         assert_eq!(config.server_max_connections, 100);
         assert!(config.install_middleware);

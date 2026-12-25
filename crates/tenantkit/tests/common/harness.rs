@@ -3,7 +3,7 @@
 //! SQLite tenant files, and a log capture for `tracing` output.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use laravel::config::database::{ConnectionConfig, SqliteOptions};
@@ -217,6 +217,7 @@ pub struct LogCapture {
 
 impl LogCapture {
     pub fn start() -> Self {
+        keep_a_second_dispatcher();
         let lines = Arc::new(Mutex::new(Vec::new()));
         let guard = tracing::subscriber::set_default(Collector {
             lines: lines.clone(),
@@ -230,6 +231,19 @@ impl LogCapture {
     pub fn text(&self) -> String {
         self.lines.lock().unwrap().join("\n")
     }
+}
+
+/// While only one dispatcher exists, `tracing-core` asks the current thread's dispatcher
+/// whether a new callsite is wanted (`callsite.rs`, `Rebuilder::JustOne`). A callsite first hit
+/// by another test's thread would then stay off for good, and a capture would miss it. With a
+/// second dispatcher kept alive, every registered one is asked.
+fn keep_a_second_dispatcher() {
+    static KEPT: OnceLock<tracing::Dispatch> = OnceLock::new();
+    KEPT.get_or_init(|| {
+        tracing::Dispatch::new(Collector {
+            lines: Arc::default(),
+        })
+    });
 }
 
 struct Collector {

@@ -1,5 +1,6 @@
 //! [`SqlTenantRepository`]: the repository on the central database.
 
+mod domains;
 mod provisioning;
 mod turns;
 
@@ -37,8 +38,8 @@ use crate::util::BoxFuture;
 /// request identification alike.
 ///
 /// The repository therefore queues its own central access in this process before it reaches the
-/// file: writes (`create`, `add_domain`, `transition` and the provisioning writes) take the turn
-/// exclusively, first-come first-served, and every read (`find`, `find_by_domain`, `all`,
+/// file: writes (`create`, `add_domain`, `remove_domain`, `transition` and the provisioning
+/// writes) take the turn exclusively, first-come first-served, and every read (`find`, `find_by_domain`, `all`,
 /// `domains_of`, `provisioning_state` and the existence checks inside the writes) takes it shared. Reads run together and wait only for writes inside
 /// the queue (the one in progress and those queued ahead of them), not for SQLite's lock polling.
 /// The queue is one per central connection name for the whole process, not per instance: every
@@ -425,6 +426,14 @@ impl TenantRepository for SqlTenantRepository {
         domain: &'a DomainName,
     ) -> BoxFuture<'a, Result<(), TenancyError>> {
         Box::pin(self.do_add_domain(id, domain))
+    }
+
+    fn remove_domain<'a>(
+        &'a self,
+        id: &'a TenantId,
+        domain: &'a DomainName,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        Box::pin(self.do_remove_domain(id, domain))
     }
 
     fn transition<'a>(

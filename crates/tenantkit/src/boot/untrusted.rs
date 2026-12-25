@@ -65,6 +65,7 @@ mod tests {
             untrusted_resolvers: untrusted,
             authorizer,
             authorize_trusted,
+            repository_fences_lookups: true,
         })
     }
 

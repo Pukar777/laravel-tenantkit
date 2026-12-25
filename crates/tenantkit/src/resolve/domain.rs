@@ -6,7 +6,7 @@ use laravel::http::Request;
 
 use super::{HostPolicy, Resolution, Resolver, normalize_host, request_host};
 use crate::error::TenancyError;
-use crate::repository::TenantRepository;
+use crate::repository::{Direct, Lookup, TenantRepository};
 use crate::util::BoxFuture;
 
 /// The name of this resolver in [`Resolution::source`].
@@ -18,7 +18,7 @@ const NAME: &str = "domain";
 /// custom domain can never shadow the application's own namespace, and a registry row such as
 /// `evil.app.test` (should somebody insert one) is not honoured here.
 pub struct DomainResolver {
-    repo: Arc<dyn TenantRepository>,
+    repo: Arc<dyn Lookup>,
     hosts: Arc<HostPolicy>,
 }
 
@@ -26,6 +26,11 @@ impl DomainResolver {
     /// A resolver over `repo` that keeps out of the central domains of `hosts`.
     #[must_use]
     pub fn new(repo: Arc<dyn TenantRepository>, hosts: Arc<HostPolicy>) -> Self {
+        Self::over(Arc::new(Direct(repo)), hosts)
+    }
+
+    /// A resolver over the provider's lookups, which may be cached.
+    pub(crate) fn over(repo: Arc<dyn Lookup>, hosts: Arc<HostPolicy>) -> Self {
         Self { repo, hosts }
     }
 

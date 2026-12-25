@@ -8,7 +8,7 @@ use laravel::http::Request;
 use super::{Resolution, Resolver, lookup};
 use crate::error::TenancyError;
 use crate::id::TenantId;
-use crate::repository::TenantRepository;
+use crate::repository::{Direct, Lookup, TenantRepository};
 use crate::util::BoxFuture;
 
 /// The name of this resolver in [`Resolution::source`].
@@ -26,7 +26,7 @@ const NAME: &str = "header";
 ///   [`TenancyError::AmbiguousTenant`] (400): which line a proxy or a server reads is not
 ///   something to guess.
 pub struct HeaderResolver {
-    repo: Arc<dyn TenantRepository>,
+    repo: Arc<dyn Lookup>,
     name: HeaderName,
 }
 
@@ -41,6 +41,11 @@ impl HeaderResolver {
     /// [`TenancyError::Config`] when `name` is not a valid header name. The text does not repeat
     /// it.
     pub fn try_new(repo: Arc<dyn TenantRepository>, name: &str) -> Result<Self, TenancyError> {
+        Self::over(Arc::new(Direct(repo)), name)
+    }
+
+    /// A resolver over the provider's lookups, which may be cached.
+    pub(crate) fn over(repo: Arc<dyn Lookup>, name: &str) -> Result<Self, TenancyError> {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
             TenancyError::Config(
                 "the header resolver needs a valid HTTP header name, such as x-tenant".to_owned(),

@@ -76,7 +76,7 @@ pub trait Resolver: Send + Sync + 'static {
 cfg_db! {
     /// The tenant `id` as the resolver `source` found it, or nothing when there is none.
     async fn lookup(
-        repo: &dyn crate::repository::TenantRepository,
+        repo: &dyn crate::repository::Lookup,
         id: crate::id::TenantId,
         source: &'static str,
     ) -> Result<Option<Resolution>, TenancyError> {

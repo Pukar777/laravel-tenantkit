@@ -43,13 +43,15 @@ use crate::migrate::{MigrationLock, TenantMigrator};
 use crate::migrations::central_migrations;
 use crate::provision::{Provisioner, Provisioning, TenantSeeder};
 use crate::registry::{ConnectionRegistry, ConnectionSink, TargetResolver, TemplateTargets};
-use crate::repository::{SqlTenantRepository, TenantRepository};
+use crate::repository::{Lookup, TenantRepository};
 use crate::resolve::{
     DomainResolver, HeaderResolver, HostPolicy, PathResolver, ResolverChain, ResolverChainBuilder,
     SubdomainResolver,
 };
 use crate::tenancy::Tenancy;
 use crate::util::scrub;
+
+mod lookup;
 
 /// How long a tenant migration waits for the tenant's lock before it gives up with a conflict.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -72,6 +74,12 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// * appends the [`identify_tenant`] global middleware unless `TENANCY_INSTALL_MIDDLEWARE=false`
 ///   or identification is gated (below);
 /// * runs the boot checks and stops boot with a named [`BootCheckError`] on an unsafe setup.
+///
+/// # The lookup cache
+///
+/// Off by default. With `TENANCY_LOOKUP_CACHE_TTL` above 0, identification answers from the
+/// cache store when it can, and `dyn` [`TenantRepository`] is wrapped so that every write
+/// through it drops the cached lookups. Its reads stay uncached.
 ///
 /// # The identification middleware
 ///
@@ -137,21 +145,21 @@ impl GateSettings {
     /// The host resolvers at priority 0, then what the application added.
     fn chain(
         &self,
-        repository: Arc<dyn TenantRepository>,
+        repository: Arc<dyn Lookup>,
         hosts: Arc<HostPolicy>,
         config: &Config,
     ) -> Result<ResolverChain, TenancyError> {
-        let subdomain = SubdomainResolver::new(repository.clone(), hosts.clone());
-        let domain = DomainResolver::new(repository.clone(), hosts);
+        let subdomain = SubdomainResolver::over(repository.clone(), hosts.clone());
+        let domain = DomainResolver::over(repository.clone(), hosts);
         let mut chain = ResolverChain::builder()
             .resolver(Arc::new(subdomain), 0)
             .resolver(Arc::new(domain), 0);
         for (name, priority) in &self.headers {
-            let header = HeaderResolver::try_new(repository.clone(), name)?;
+            let header = HeaderResolver::over(repository.clone(), name)?;
             chain = chain.resolver(Arc::new(header), *priority);
         }
         if let Some(priority) = self.path {
-            chain = chain.resolver(Arc::new(PathResolver::new(repository)), priority);
+            chain = chain.resolver(Arc::new(PathResolver::over(repository)), priority);
         }
         self.guard(chain, config)?.build()
     }
@@ -484,11 +492,7 @@ fn register_tenancy_services(
             Ok(tenancy.with_suspended_status(suspended))
         }
     });
-    app.singleton_as::<dyn TenantRepository, _, _>(|app| async move {
-        let repository: Arc<dyn TenantRepository> =
-            Arc::new(SqlTenantRepository::new(central_name(app.config())?));
-        Ok(repository)
-    });
+    lookup::register(app);
     app.singleton(move |app| {
         let migrations = tenant_migrations.clone();
         async move {
@@ -528,6 +532,7 @@ fn register_identification(app: &mut Registrar, gate: GateSettings) {
         let gate = gate.clone();
         async move {
             let repository = app.resolve::<dyn TenantRepository>().await?;
+            let repository = lookup::identification(&app, repository).await?;
             let hosts = app.resolve::<HostPolicy>().await?;
             let chain = gate.chain(repository, hosts.clone(), app.config())?;
             let identification = Identification::new(chain, hosts);
@@ -572,6 +577,7 @@ async fn boot_checks(
         untrusted_resolvers: &gate.untrusted(),
         authorizer: gate.authorizer.is_some(),
         authorize_trusted: gate.authorize_trusted,
+        repository_fences_lookups: lookup::repository_fences(app).await,
     })
     .map_err(TenancyError::Boot)?;
     let name = template_name(config)?;
@@ -588,6 +594,11 @@ async fn boot_checks(
     if tenancy.install_middleware {
         require_service::<Tenancy>(app, "tenancy").await?;
         require_service::<Identification>(app, "identification").await?;
+    }
+    if lookup::is_on(config)? {
+        // With gated or no middleware too: a cache that cannot be built must not wait for the
+        // first request or the first write.
+        require_service::<dyn TenantRepository>(app, "repository").await?;
     }
     Ok(warnings)
 }
@@ -636,6 +647,10 @@ fn log_warning(warning: &BootWarning) {
             ?resolvers,
             "untrusted resolvers run without an authorizer, so any client can pick any tenant \
              (TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV, for development only)"
+        ),
+        BootWarning::LookupCacheProcessLocal => tracing::warn!(
+            "the tenant lookup cache is on a memory store, which other processes do not see: \
+             use it with one process only"
         ),
         BootWarning::NoCentralDomains => tracing::warn!(
             "no central domain is configured (TENANCY_CENTRAL_DOMAINS): no host is served as the central application"

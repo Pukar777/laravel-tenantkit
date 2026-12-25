@@ -7,7 +7,7 @@ use laravel::http::Request;
 use super::{Resolution, Resolver, lookup};
 use crate::error::TenancyError;
 use crate::id::TenantId;
-use crate::repository::TenantRepository;
+use crate::repository::{Direct, Lookup, TenantRepository};
 use crate::util::BoxFuture;
 
 /// The name of this resolver in [`Resolution::source`].
@@ -61,13 +61,18 @@ const NAME: &str = "path";
 /// `{tenant}` is a real route parameter, so a handler that reads other parameters takes a tuple
 /// or a struct that includes it.
 pub struct PathResolver {
-    repo: Arc<dyn TenantRepository>,
+    repo: Arc<dyn Lookup>,
 }
 
 impl PathResolver {
     /// A resolver over `repo`.
     #[must_use]
     pub fn new(repo: Arc<dyn TenantRepository>) -> Self {
+        Self::over(Arc::new(Direct(repo)))
+    }
+
+    /// A resolver over the provider's lookups, which may be cached.
+    pub(crate) fn over(repo: Arc<dyn Lookup>) -> Self {
         Self { repo }
     }
 

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a `suspended` tenant is now answered with 403 (`TenancyError::TenantSuspended`, text `access refused`) instead of 503. To keep the old behaviour, set `TENANCY_SUSPENDED_STATUS=503`.
 - **Breaking:** `Provisioning::take_over` takes the number of attempts you saw (`ProvisioningState::attempts`) and ends in `Conflict` when the tenant has been claimed since.
 - **Breaking:** `TenancyConfig` has a new field, `suspended_status`, so code that builds it with a struct literal must set it.
+- **Breaking:** for the lookup cache, `TenancyConfig` has three new fields (`lookup_cache_ttl`, `lookup_cache_negative_ttl`, `lookup_cache_store`) and `BootInputs` one (`repository_fences_lookups`), and `TenancyError`, `BootCheckError` and `BootWarning` have new variants.
 - `tenants:migrate` over every tenant prints `<id>: skipped (suspended)` for a suspended one, and reads each tenant again just before its migration.
 - `TenantRepository::find` and `find_by_domain` must return current data; the SQL repository reads them from the write connection.
 - **Breaking:** run `migrate` after you upgrade. A new central migration adds `provisioning_step`, `provisioning_token`, `provisioning_error` and `attempts` to `tenants`.
@@ -47,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The tenant lookup cache, off by default: `TENANCY_LOOKUP_CACHE_TTL`, `TENANCY_LOOKUP_CACHE_NEGATIVE_TTL` and `TENANCY_LOOKUP_CACHE_STORE`. It caches identification's lookups (encrypted, in Redis) and every write through the bound repository drops them. Stale answers are bounded by the TTL; see "The lookup cache" in `limits-and-operations.md`.
+- `TenantRepository::remove_domain` (the default returns `TenancyError::Unsupported`; the domains of a `deleted` tenant stay reserved), `invalidate_lookups` and `fences_lookups`. Call `invalidate_lookups` after changing `tenants` or `domains` with raw SQL. `tenants:suspend`, `tenants:activate` and `tenants:delete` call it, and exit 1 when it fails although the change was saved.
+- The boot checks `LookupCacheStoreRefused`, `LookupCacheKeyMissing`, `LookupCacheRepositoryUnfenced` and `LookupCacheTtlInvalid`, and the warning `LookupCacheProcessLocal`.
 - The route middleware `tenant_only` and `central_only`: 404 unless a tenant scope, or the central scope, is active. They resolve nothing, so attach them after `identify_tenant`. A route with neither behaves as before.
 - `limits-and-operations.md` says what `forget`, eviction and replacement guarantee for kept handles, and what they do not.
 - `Provisioning::resume` and the command `tenants:provision <id>` / `--retry-failed` continue a `pending` or `failed` tenant from the step it stopped at. A tenant left in `provisioning` is taken over only on request: `Provisioning::take_over` or `tenants:provision <id> --force`. Two runs never both own a tenant.

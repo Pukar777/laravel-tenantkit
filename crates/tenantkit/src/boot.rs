@@ -1,5 +1,6 @@
 //! The boot checks: pure functions that refuse an unsafe tenancy configuration (INV-3).
 
+mod lookup;
 mod untrusted;
 
 use std::collections::HashSet;
@@ -38,6 +39,10 @@ pub struct BootInputs<'a> {
     pub authorizer: bool,
     /// Whether tenants found by trusted resolvers are to be authorized too.
     pub authorize_trusted: bool,
+    /// Whether the bound `dyn TenantRepository` invalidates the lookup cache when it writes
+    /// ([`TenantRepository::fences_lookups`](crate::TenantRepository::fences_lookups)). Read only
+    /// while `TENANCY_LOOKUP_CACHE_TTL` is above 0.
+    pub repository_fences_lookups: bool,
 }
 
 /// A configuration that boots but deserves attention. The provider logs each warning at `warn`
@@ -68,6 +73,9 @@ pub enum BootWarning {
         /// The expected number of simultaneously active tenants.
         expected: usize,
     },
+    /// The lookup cache is on a `memory` store, which each process has of its own: a write in
+    /// one process does not invalidate the others. Accepted only in `local` and `testing`.
+    LookupCacheProcessLocal,
 }
 
 /// Runs every check, in order, and returns the warnings when none fails.
@@ -91,7 +99,12 @@ pub enum BootWarning {
 /// 7. an authorizer exists when identification needs one: for an untrusted resolver, unless the
 ///    development flag is set in a local or testing environment, and always for authorized
 ///    trusted resolutions ([`BootCheckError::AuthorizerMissing`]);
-/// 8. the suspended status is 403 or 503 ([`BootCheckError::SuspendedStatusInvalid`]).
+/// 8. the suspended status is 403 or 503 ([`BootCheckError::SuspendedStatusInvalid`]);
+/// 9. only with `TENANCY_LOOKUP_CACHE_TTL` above 0: the two lifetimes are in range
+///    ([`BootCheckError::LookupCacheTtlInvalid`]), the store is `redis`, or `memory` in a local
+///    or testing environment ([`BootCheckError::LookupCacheStoreRefused`]), the application has
+///    a key ([`BootCheckError::LookupCacheKeyMissing`]) and the repository fences the cache
+///    ([`BootCheckError::LookupCacheRepositoryUnfenced`]).
 ///
 /// No error text holds a connection URL, a password or the value of an environment variable.
 ///
@@ -109,8 +122,10 @@ pub fn run_boot_checks(inputs: &BootInputs<'_>) -> Result<Vec<BootWarning>, Boot
     }
     let unauthorized = untrusted::check(inputs)?;
     SuspendedStatus::try_from(inputs.tenancy.suspended_status)?;
+    let process_local = lookup::check(inputs)?;
     let mut warnings = warnings(inputs.tenancy);
     warnings.extend(unauthorized);
+    warnings.extend(process_local);
     Ok(warnings)
 }
 

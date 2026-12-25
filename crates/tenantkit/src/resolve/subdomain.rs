@@ -7,7 +7,7 @@ use laravel::http::Request;
 use super::{HostPolicy, Resolution, Resolver, lookup, normalize_host, request_host};
 use crate::error::TenancyError;
 use crate::id::TenantId;
-use crate::repository::TenantRepository;
+use crate::repository::{Direct, Lookup, TenantRepository};
 use crate::util::BoxFuture;
 
 /// The name of this resolver in [`Resolution::source`].
@@ -21,7 +21,7 @@ const NAME: &str = "subdomain";
 /// asked. Host names are case-insensitive, so `ACME.app.test` is `acme`. A tenant id with an
 /// underscore has no valid host label and is never reachable this way.
 pub struct SubdomainResolver {
-    repo: Arc<dyn TenantRepository>,
+    repo: Arc<dyn Lookup>,
     hosts: Arc<HostPolicy>,
 }
 
@@ -29,6 +29,11 @@ impl SubdomainResolver {
     /// A resolver over `repo` for the central domains of `hosts`.
     #[must_use]
     pub fn new(repo: Arc<dyn TenantRepository>, hosts: Arc<HostPolicy>) -> Self {
+        Self::over(Arc::new(Direct(repo)), hosts)
+    }
+
+    /// A resolver over the provider's lookups, which may be cached.
+    pub(crate) fn over(repo: Arc<dyn Lookup>, hosts: Arc<HostPolicy>) -> Self {
         Self { repo, hosts }
     }
 

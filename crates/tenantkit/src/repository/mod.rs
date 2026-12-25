@@ -3,9 +3,17 @@
 //! Every query goes through an explicitly named central connection, never the default one, so a
 //! repository works unchanged while a tenant scope is active.
 
+mod cached;
+mod entry;
+mod fence;
+mod lookup_store;
 mod sql;
 
 pub use sql::SqlTenantRepository;
+
+pub(crate) use cached::{CachedLookup, Direct, Lookup};
+pub(crate) use fence::FencedRepository;
+pub(crate) use lookup_store::LookupStore;
 
 use crate::domain::DomainName;
 use crate::error::TenancyError;
@@ -24,6 +32,17 @@ use crate::util::BoxFuture;
 /// [`find`](Self::find) and [`find_by_domain`](Self::find_by_domain) decide who is served, so
 /// both must return **current** data: not a lagging replica, and not a cache that outlives a
 /// status change.
+///
+/// # The lookup cache
+///
+/// With `TENANCY_LOOKUP_CACHE_TTL` above 0 the provider binds a repository that **fences** the
+/// cache: its reads are still uncached, and every write through it invalidates the cached
+/// lookups. Only identification reads the cache. An application that binds its own
+/// `dyn TenantRepository` cannot turn the cache on
+/// ([`BootCheckError::LookupCacheRepositoryUnfenced`](crate::BootCheckError::LookupCacheRepositoryUnfenced)).
+/// A change that does not go through the bound repository (raw SQL, another
+/// [`SqlTenantRepository`]) must be followed by
+/// [`invalidate_lookups`](Self::invalidate_lookups).
 pub trait TenantRepository: Send + Sync + 'static {
     /// The tenant with this id, whatever its status, or `None`.
     fn find<'a>(&'a self, id: &'a TenantId) -> BoxFuture<'a, Result<Option<Tenant>, TenancyError>>;
@@ -84,6 +103,43 @@ pub trait TenantRepository: Send + Sync + 'static {
         from: TenantStatus,
         to: TenantStatus,
     ) -> BoxFuture<'a, Result<bool, TenancyError>>;
+
+    /// Detaches a domain from the tenant. `Ok(true)` when it was removed, `Ok(false)` when the
+    /// tenant does not own it or is `deleted` (nothing is removed then). The domains of a deleted
+    /// tenant stay reserved, so that no other tenant can take over its hosts: an implementation
+    /// checks that in the same write.
+    ///
+    /// # Errors
+    ///
+    /// [`TenancyError::Unsupported`] by default, [`TenancyError::Database`] otherwise.
+    fn remove_domain<'a>(
+        &'a self,
+        id: &'a TenantId,
+        domain: &'a DomainName,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        let _ = (id, domain);
+        unsupported()
+    }
+
+    /// Drops every cached tenant lookup. Call it after a change that did not go through this
+    /// repository, raw SQL for example, **after** that change is committed. Inside a
+    /// transaction on the central connection it drops them now and again after the commit.
+    ///
+    /// Without a lookup cache it does nothing and returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// [`TenancyError::LookupCacheUnavailable`] when the cache could not be written: cached
+    /// lookups may serve the old state for at most `TENANCY_LOOKUP_CACHE_TTL`.
+    fn invalidate_lookups(&self) -> BoxFuture<'_, Result<(), TenancyError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Whether writes through this repository invalidate the lookup cache. Boot refuses a
+    /// lookup cache over a repository that answers `false`, the default.
+    fn fences_lookups(&self) -> bool {
+        false
+    }
 
     /// The provisioning columns of a tenant's row, or `None` for an unknown tenant.
     ///

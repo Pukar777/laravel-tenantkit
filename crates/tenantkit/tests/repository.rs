@@ -650,3 +650,31 @@ async fn concurrent_creates_of_the_same_domain_have_one_winner_and_domain_taken_
     })
     .await;
 }
+
+/// Its domains stay with a deleted tenant, so that no other tenant can take over its hosts.
+#[laravel::test(app = create)]
+async fn the_domain_of_a_deleted_tenant_cannot_be_released(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["shop.example.test"])
+        .await
+        .unwrap();
+    create_tenant(&repo, "globex", &[]).await.unwrap();
+    for (from, to) in [
+        (TenantStatus::Pending, TenantStatus::Provisioning),
+        (TenantStatus::Provisioning, TenantStatus::Ready),
+        (TenantStatus::Ready, TenantStatus::Deleted),
+    ] {
+        assert!(repo.transition(&id("acme"), from, to).await.unwrap());
+    }
+    let shop = domain("shop.example.test");
+
+    assert!(!repo.remove_domain(&id("acme"), &shop).await.unwrap());
+
+    assert_eq!(
+        repo.domains_of(&id("acme")).await.unwrap(),
+        std::slice::from_ref(&shop)
+    );
+    let taken = repo.add_domain(&id("globex"), &shop).await;
+    assert!(matches!(taken, Err(TenancyError::DomainTaken)), "{taken:?}");
+}

@@ -37,7 +37,7 @@ url.workspace = true
 laravel_database.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tempfile.workspace = true
 
 [[test]]
@@ -70,6 +70,10 @@ required-features = ["sqlite"]
 
 [[test]]
 name = "route_middleware"
+required-features = ["sqlite"]
+
+[[test]]
+name = "lookup_cache"
 required-features = ["sqlite"]
 
 [[test]]

@@ -224,3 +224,13 @@ The refinement is accepted with these changes. Where they differ from it, **this
 5. The other defaults stand: off by default, only Redis (memory in `local` and `testing`), the `database` store refused, encrypted entries.
 6. An evicted `hold` key weakens only the crash row of the table to "at most TTL". Document it next to the bounds.
 7. The orchestrator updates the wording of D11 in `M2-plan.md` with part B. ADR-0006 is not edited; the new wording is proposed to the owner.
+
+## Part B, fix round 1 (2026-12-25, from the Opus review)
+
+The review's probes are in `target/m2-08/review-b/` (git-ignored). All five fixes are required; decisions:
+1. **A dead Redis connection must recover.** Dropping a cache call after 2 s keeps the framework from ever dropping the silent connection. Run each operation in a spawned task and put the 2 s limit on waiting for it, so that the framework's own response timeout is reached in the background. Bound the task itself at 30 s, so that `response_timeout = None` cannot pile up tasks; document that the framework then never drops such a connection. A late write is harmless (random, single-use tokens).
+2. **`remove_domain` refuses the domains of a `deleted` tenant** in the same statement (`Ok(false)`): they stay reserved.
+3. **Docs:** `AfterCommitError`, or a shutdown during `commit()`, falls under the "lost close" row; the caller then calls `invalidate_lookups()`.
+4. **Redis Cluster:** document "at most the TTL" for a lost close there. No hash tag: it would put every entry on one node.
+5. **Tests** for the 60 s hold, the entry's own expiry, and a new token for every fenced write (none for `record_step`).
+6. **Also do the optional ones:** tests for the negative TTL cut to the TTL, the failed after-commit registration, the invalidation after a failed `--drop-database`, an empty `APP_KEY`, the cache over an unfenced repository, and `run_active` refusing a tenant suspended by raw SQL while its entry is cached; and the measured worst delays in the docs.
