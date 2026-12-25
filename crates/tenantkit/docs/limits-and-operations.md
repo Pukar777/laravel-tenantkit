@@ -36,7 +36,7 @@ It does **not** isolate anything else yet:
 
 - By default a tenant is identified by the **host of the request**, and nothing else. A header or a path selects a tenant only when you add that resolver **and** an authorizer (see "Header and path claims"). No token selects a tenant.
 - Two host strategies: one label under a central domain (`acme.app.test` is the tenant `acme`), and a registered custom domain. See the table in the quickstart.
-- An unknown host, an unparsable host, a host under a central domain with no matching tenant, and a `deleted` tenant are all **404** and look the same.
+- An unknown host, an unparsable host, a host under a central domain with no matching tenant, and a `deleted` tenant are all **404** and look the same. With `custom_domains()` the host gate answers these first, with **400** (see "Trusted hosts and custom domains").
 - A `suspended` tenant is **403**, or **503** with `TENANCY_SUSPENDED_STATUS=503`.
 - A tenant that is `pending`, `provisioning` or `failed` is **503**. Only `ready` is served.
 - A request that names its host ambiguously is **400** (`AmbiguousTenant`), before any lookup. See "Behind a proxy".
@@ -117,32 +117,69 @@ The setup is in `configuration.md`, "Header and path identification". Know these
 The points below are about a host-only application. A gated one installs no global middleware; see "Header and path claims".
 
 - The identification middleware is **appended** to the global middleware, after the framework's own. Global middleware that runs before it runs **outside any tenant**: its database queries go to the central connection. Keep such middleware free of tenant data access.
+- With `custom_domains()` the host gate is **prepended**, so it runs before the global middleware that exists when the provider is registered, and before what is appended later. Middleware that a later provider or `with_middleware` **prepends** runs before the gate, sees hosts nobody vouched for, and nothing can detect it. Prepend nothing that trusts the host.
 - `TENANCY_INSTALL_MIDDLEWARE=false` removes the middleware. Then nothing identifies tenants and every request runs in no scope: you own identification and must call `tenancy::run` yourself. `CentralDomainsMissing` is then only a warning.
 - The framework health route (`/up`, or the path you configure with `.health(..)`) runs before all middleware for `GET` and `HEAD` requests, so it is served for any host, including one that is not a tenant and one that is a tenant that is not `ready`. Checked with a scratch application: `/up` answered 200 for a central host, a ready tenant's host, a suspended tenant's host and an unknown host.
 
-### Trusted hosts
+### Trusted hosts and custom domains
 
-In production, the framework's `TrustHosts` middleware answers `400 Bad Request` for any host that is not `APP_URL`'s host or a subdomain of it. It runs before tenantkit. So:
+**Without `custom_domains()`** the framework's `TrustHosts` middleware is in charge, as in any application. In production it answers `400 Bad Request` for any host that is not `APP_URL`'s host or a subdomain of it, before tenantkit runs. Subdomain tenants under `APP_URL`'s domain work with no change. In `local` and `testing` it does not check hosts.
 
-- Subdomain tenants under `APP_URL`'s domain work with no change.
-- **Custom domains are rejected** before tenantkit sees them, until you list them: `middleware.trust_hosts([...])` in `with_middleware`. The list replaces the default, so include the `APP_URL` host and `*.<your domain>` as well.
-- Do **not** use `trust_hosts(["*"])` to make custom domains work. A wildcard there would leave host-header injection open if tenantkit's middleware is ever removed or its central domains are misconfigured, and tenantkit 0.1 has no per-domain verification gate. List each custom domain by name and add it when you onboard a tenant.
-- In the `local` and `testing` environments the framework does not check hosts.
-
-The `with_middleware` closure goes in your `configure()`, next to the provider. This form compiles against `laravel-rust` 0.5.0 (the host names are examples):
+**To serve tenants on their own domains, call `custom_domains()` on the provider:**
 
 ```rust,ignore
-Application::configure()
-    .with_providers(|providers| {
-        providers.add(TenancyServiceProvider::new(tenant_migrations()));
-    })
-    .with_middleware(|middleware, _config| {
-        // Replaces the default list: include the APP_URL host and its subdomains too.
-        middleware.trust_hosts(["app.example.com", "*.app.example.com", "shop.customer.test"]);
-        // The peers allowed to set X-Forwarded-* (your load balancer or proxy).
-        middleware.trust_proxies(["10.0.0.0/8"]);
-    })
+providers.add(TenancyServiceProvider::new(tenant_migrations()).custom_domains());
 ```
+
+That call, and nothing else, turns the framework's host check off (it sets `trust_hosts(["*"])`) and puts tenantkit's **host gate** in its place. Never write `trust_hosts(["*"])` yourself: it turns the check off and puts nothing in its place.
+
+The gate runs on every request and in **every** environment, `local` and `testing` included. A host passes only when it is:
+
+- a central domain (`TENANCY_CENTRAL_DOMAINS`) or a shared host (`TENANCY_SHARED_HOSTS`), exactly;
+- one label under a central domain, when a tenant with that id exists (a `domains` row under a central domain counts for nothing);
+- a registered custom domain of a tenant.
+
+Every other host is **400 Bad Request**. A `ready`, `suspended`, `pending`, `provisioning` or `failed` tenant's host passes, and identification answers 200, 403 or 503 as before. The gate never enters a tenant. If the registry cannot be read, the answer is a 500, never a pass. Letter case and port do not matter; a trailing dot is refused.
+
+The requests that change to **400** when you turn the gate on (before: a 404, or served):
+
+- a host that is none of the above, `www.` names, IP addresses and `localhost` among them, unless listed or registered;
+- an unknown subdomain of a central domain, and any name two or more labels below one;
+- a `deleted` tenant's subdomain and custom domains;
+- a host written with a trailing dot;
+- the host of `APP_URL`, when it is neither central nor shared (boot logs a warning);
+- on such hosts also: unmatched routes (404), wrong methods (405), public files, preflight requests, routes without `identify_tenant`, and a header or path tenant served on a host of its own, such as `api.example.net` (list it in `TENANCY_SHARED_HOSTS`);
+- a request whose host an earlier global middleware changed, so that it differs from the one the framework saw when the request arrived.
+
+What else to know:
+
+- Identification refuses, with a 500 (`HostUnchecked`), a request that did not pass the gate or whose host changed after it. So a `with_middleware` that rebuilds the global stack and drops the gate fails closed on every route that identifies. A route that does not identify (a gated application, or `TENANCY_INSTALL_MIDDLEWARE=false`) is then unprotected: do not rebuild `global`.
+- With `TENANCY_INSTALL_MIDDLEWARE=false` the gate and the wildcard are still installed.
+- A `trust_hosts([..])` of your own still applies, so it **narrows** the gate: a registered domain that is not in your list is refused by the framework. A list set by an earlier provider is replaced. You normally need none.
+- The health route (`/up`) runs before all middleware and is served for any host. So are a debug build's reload stream and the Reverb server, which have their own routers.
+- The gate's 400 does not carry the headers of `SecurityHeaders`, which runs behind it.
+- The gate checks no port, limits no rate and remembers no address. Each unknown host costs one registry lookup, and the lookup cache does not change that for made-up hosts, which are new each time. Limit floods at the edge; the pool of the central connection is the only bound inside the application.
+- The gate and identification share one lookup: identification uses the tenant the gate read up to **1 second** earlier. So a request that was already past the gate when a tenant was suspended, or its domain removed, can still be served within that second.
+
+#### Adding and removing domains
+
+```sh
+cargo run -- tenants:domain add acme shop.customer.test
+cargo run -- tenants:domain remove acme shop.customer.test
+```
+
+In code, `tenantkit::Domains` does the same (`add`, `remove`).
+
+> **tenantkit does not verify who owns a domain. Do it before you add one**, for example with a DNS `TXT` record that only the tenant can publish. Otherwise a tenant can claim a domain that points at your application but belongs to somebody else. When you remove a domain, remove the DNS records that point it at you too, or another tenant can claim the dangling name. An application that lets tenants manage their own domains passes the authenticated tenant's id, never an id from the request's input.
+
+- `add` refuses a central domain, any name under one, a shared host, an IPv4 address and the host of `APP_URL`. A domain that any tenant already has is refused.
+- A `deleted` tenant gets no new domain and loses none: its domains stay reserved.
+- Removing the last domain is allowed. Removing a row under a central domain does not stop `<id>.<central domain>`; suspend or delete the tenant for that.
+- With the lookup cache on, both drop the cached lookups; a command that cannot says so and exits 1 (the change is saved; run it again).
+
+#### Shared hosts
+
+`TENANCY_SHARED_HOSTS` names hosts, such as `api.example.com`, that serve many tenants: a header or a path names the tenant (see "Header and path claims"), and the host never does, not even under a central domain, and not through a `domains` row. A shared host is not central: a request with no claim is 404. The rule holds with and without `custom_domains()`. Without it, `TrustHosts` still has to accept the host.
 
 ### Behind a proxy
 
@@ -154,6 +191,7 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 - More than one `X-Forwarded-Host` value is refused with **400**: a comma-separated list, or repeated lines, even the same value twice. The edge proxy must **overwrite** `X-Forwarded-Host`, never append to it. Two proxies that both append make every request a 400.
 - A single `X-Forwarded-Host` value is used in place of `Host`. When it is empty or not a valid host, the framework falls back to `Host`.
 - `localhost` is accepted only if the client named it. A request with no usable host is not treated as `localhost`; it is a 404.
+- With `custom_domains()` the gate checks the forwarded host of a trusted proxy the same way, and answers 400 where identification would answer 404.
 
 ### Production settings
 
@@ -213,7 +251,7 @@ Implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider
 
 ### Events
 
-`tenantkit::events` has `TenantCreated`, `DomainAdded`, `TenantProvisioned`, `TenantProvisioningFailed`, `TenantSuspended`, `TenantActivated` and `TenantDeleted` (and `DomainRemoved`, which nothing dispatches yet). Listen with the framework's event system.
+`tenantkit::events` has `TenantCreated`, `DomainAdded`, `TenantProvisioned`, `TenantProvisioningFailed`, `TenantSuspended`, `TenantActivated`, `TenantDeleted` and `DomainRemoved` (from `Domains::remove` and `tenants:domain remove`; a domain changed through the repository dispatches nothing). Listen with the framework's event system.
 
 - An event is dispatched after the central change is committed. Inside your own transaction it waits for the outermost commit, and a rollback drops it.
 - Listeners run in order, inside the call. A listener's error is logged and does not fail the call, but it stops the later listeners of that event. A panic is not caught.
@@ -268,7 +306,7 @@ The check is made when work **starts**.
 ### Deleting
 
 - The row stays as a tombstone. **A deleted id is never used again**: `create` refuses it and `resume` does not continue it. Never delete a row of `tenants` by hand: tenantkit relies on a row staying with its id.
-- **Its domains stay assigned to it**: they answer 404, and no other tenant can take them. `remove_domain` answers `Ok(false)` for a `deleted` tenant.
+- **Its domains stay assigned to it**: they answer 404 (400 with `custom_domains()`), and no other tenant can take them. `remove_domain` answers `Ok(false)` and `add_domain` `DomainsFrozen` for a `deleted` tenant.
 - Without `--drop-database` the database is kept, and you can drop it later with `tenants:delete <id> --confirm=<id> --drop-database`.
 - **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, the drop is refused and the row and the database stay as they are. Deleting without the drop is still possible.
 - The row becomes `deleted` **before** the database goes, so identification answers 404 and never a 500 on storage that is gone. If the drop then fails, the tenant stays `deleted` with its data: run the same command again. Two drops of the same tenant at once can end with a connection error for one of them although the database is gone: run it again.
@@ -339,7 +377,7 @@ Every write through the bound `dyn TenantRepository` drops **all** cached lookup
 - Every write drops everything, so a busy signup flow lowers the hit rate. Every write that takes access away turns the cache off for the whole fleet for 60 seconds.
 - With the central database down, cached tenants keep passing identification until their entries expire.
 - Somebody who can write to your Redis can replay entries your application wrote, for at most their lifetime. Entries cannot be forged or moved to another host or id.
-- A request that already passed identification is not stopped by a suspend, with or without the cache.
+- A request that already passed identification is not stopped by a suspend, with or without the cache. With `custom_domains()` this holds from the host gate on, for at most 1 second.
 - The keys start with `tenantkit:lookup:v1:` and end in tenant ids and hosts. tenantkit logs neither, but the framework's `debug`-level cache events name keys.
 
 ## Migrations
@@ -419,7 +457,7 @@ The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
 1. `TENANCY_CENTRAL_DOMAINS` lists your central hosts. `APP_DEBUG=false`.
 2. `DB_CONNECTION` is the central connection; the queue, cache and session variables are pinned (see configuration).
 3. Failed jobs, batches and any other database-backed service are pinned to the central connection.
-4. Custom domains are in `trust_hosts([...])`. No `"*"`.
+4. Custom domains: `custom_domains()` is called, you verify ownership before `tenants:domain add`, and nothing is prepended before the gate. No `trust_hosts(["*"])` of your own.
 5. Your proxy overwrites `X-Forwarded-Host` and the proxy's address is in `trust_proxies`.
 6. `TENANCY_SERVER_MAX_CONNECTIONS`, `TENANCY_RESERVED_CONNECTIONS` and `TENANCY_INSTANCES` match your servers. Boot logs no `CapacityBelowExpected` warning.
 7. Your tables do not collide with `tenants` and `domains`.

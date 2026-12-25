@@ -4,9 +4,11 @@ use laravel::config::Section;
 use laravel::console::{Console, clap};
 use laravel::container::Inject;
 
-use super::fail;
+use super::{FAILED, fail};
 use crate::config::TenancyConfig;
 use crate::domain::DomainName;
+use crate::domains::SHARED_HOST_REASON;
+use crate::error::TenancyError;
 use crate::id::TenantId;
 use crate::provision::{CreateTenant, Provisioning};
 
@@ -35,6 +37,13 @@ impl CreateTenantCommand {
         provisioning: Inject<Provisioning>,
         config: Section<TenancyConfig>,
     ) -> laravel::Result<u8> {
+        if takes_a_shared_host(&self.domains, &config) {
+            let error = TenancyError::InvalidDomain {
+                reason: SHARED_HOST_REASON,
+            };
+            console.error(error.to_string());
+            return Ok(FAILED);
+        }
         if unreachable_by_subdomain(&self.id, &config) {
             console.warn(format!(
                 "the id `{}` contains an underscore, which a host name cannot, so the tenant is \
@@ -55,6 +64,15 @@ impl CreateTenantCommand {
             Err(error) => fail(console, error),
         }
     }
+}
+
+/// Whether one of `domains` is a shared host, which no tenant may have.
+fn takes_a_shared_host(domains: &[DomainName], config: &TenancyConfig) -> bool {
+    let shared = config.shared_hosts.iter();
+    let shared: Vec<DomainName> = shared
+        .filter_map(|host| DomainName::parse(host).ok())
+        .collect();
+    domains.iter().any(|domain| shared.contains(domain))
 }
 
 /// Whether subdomain identification is on and `id` can never be a host label.

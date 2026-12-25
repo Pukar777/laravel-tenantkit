@@ -282,29 +282,6 @@ impl SqlTenantRepository {
         }
     }
 
-    async fn do_add_domain(&self, id: &TenantId, domain: &DomainName) -> Result<(), TenancyError> {
-        let central = self.connection()?;
-        let (tenant_id, name) = (id.as_str(), domain.as_str());
-        if !self.tenant_registered(&central, tenant_id).await? {
-            return Err(TenancyError::TenantNotFound);
-        }
-        if self.domain_registered(&central, name).await? {
-            return Err(TenancyError::DomainTaken);
-        }
-        let now = now_micros();
-        let turn = self.write_turn(central.driver()).await;
-        let inserted = central
-            .transaction(async |tx| insert_domain(tx, tenant_id, name, now).await)
-            .await;
-        drop(turn);
-        match inserted {
-            Ok(()) => Ok(()),
-            Err(error) if db::is_unique_violation(&error) => Err(TenancyError::DomainTaken),
-            Err(error) if db::is_foreign_key_violation(&error) => Err(TenancyError::TenantNotFound),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     async fn do_transition(
         &self,
         id: &TenantId,

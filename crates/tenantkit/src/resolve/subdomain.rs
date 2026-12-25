@@ -5,9 +5,11 @@ use std::sync::Arc;
 use laravel::http::Request;
 
 use super::{HostPolicy, Resolution, Resolver, lookup, normalize_host, request_host};
+use crate::admitted::Admitted;
 use crate::error::TenancyError;
 use crate::id::TenantId;
 use crate::repository::{Direct, Lookup, TenantRepository};
+use crate::tenant::Tenant;
 use crate::util::BoxFuture;
 
 /// The name of this resolver in [`Resolution::source`].
@@ -23,6 +25,8 @@ const NAME: &str = "subdomain";
 pub struct SubdomainResolver {
     repo: Arc<dyn Lookup>,
     hosts: Arc<HostPolicy>,
+    /// Whether the host gate asked the same registry, so its fresh answer can be used.
+    reuses_gate: bool,
 }
 
 impl SubdomainResolver {
@@ -34,13 +38,32 @@ impl SubdomainResolver {
 
     /// A resolver over the provider's lookups, which may be cached.
     pub(crate) fn over(repo: Arc<dyn Lookup>, hosts: Arc<HostPolicy>) -> Self {
-        Self { repo, hosts }
+        Self {
+            repo,
+            hosts,
+            reuses_gate: false,
+        }
+    }
+
+    /// Uses the tenant the host gate found instead of asking again, while that is fresh.
+    pub(crate) fn reusing_gate_answers(mut self) -> Self {
+        self.reuses_gate = true;
+        self
     }
 
     /// Resolves a raw host string (no request needed).
     pub(crate) async fn resolve_host(
         &self,
         host: &str,
+    ) -> Result<Option<Resolution>, TenancyError> {
+        self.resolve_known(host, None).await
+    }
+
+    /// [`resolve_host`](Self::resolve_host), with the tenant somebody just found for the host.
+    async fn resolve_known(
+        &self,
+        host: &str,
+        known: Option<Tenant>,
     ) -> Result<Option<Resolution>, TenancyError> {
         let Some(host) = normalize_host(host) else {
             return Ok(None);
@@ -51,7 +74,13 @@ impl SubdomainResolver {
         let Ok(id) = TenantId::parse(label) else {
             return Ok(None);
         };
-        lookup(self.repo.as_ref(), id, NAME).await
+        match known.filter(|tenant| tenant.id == id) {
+            Some(tenant) => Ok(Some(Resolution {
+                tenant,
+                source: NAME,
+            })),
+            None => lookup(self.repo.as_ref(), id, NAME).await,
+        }
     }
 }
 
@@ -69,9 +98,13 @@ impl Resolver for SubdomainResolver {
         request: &'a Request,
     ) -> BoxFuture<'a, Result<Option<Resolution>, TenancyError>> {
         let host = request_host(request);
+        let known = host
+            .as_ref()
+            .filter(|_| self.reuses_gate)
+            .and_then(|host| Admitted::answer(request, host));
         Box::pin(async move {
             match host {
-                Some(host) => self.resolve_host(host.as_str()).await,
+                Some(host) => self.resolve_known(host.as_str(), known).await,
                 None => Ok(None),
             }
         })

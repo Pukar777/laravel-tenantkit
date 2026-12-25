@@ -16,6 +16,14 @@ const LOCALHOST: &str = "localhost";
 /// The proxy header the framework's `Request::host` prefers over `Host`.
 const X_FORWARDED_HOST: &str = "x-forwarded-host";
 
+/// The authority of a URL such as `https://example.com:8080/x`: what is between the scheme and
+/// the path. A value without a scheme is read as an authority.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+pub(crate) fn authority(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
 /// Normalises the host of a request into a [`DomainName`], or `None` when it is not a plain
 /// ASCII host name.
 ///

@@ -28,12 +28,13 @@ use crate::boot::{BootInputs, BootWarning, is_dev_environment, run_boot_checks};
 use crate::bootstrap::Bootstrapper;
 use crate::carrier::ContextCarrier;
 use crate::commands::{
-    ActivateTenantCommand, CreateTenantCommand, DeleteTenantCommand, InstallSkillCommand,
-    ListTenantsCommand, MigrateTenantsCommand, ProvisionTenantCommand, SuspendTenantCommand,
+    ActivateTenantCommand, CreateTenantCommand, DeleteTenantCommand, DomainCommand,
+    InstallSkillCommand, ListTenantsCommand, MigrateTenantsCommand, ProvisionTenantCommand,
+    SuspendTenantCommand,
 };
 use crate::config::TenancyConfig;
 use crate::database::DatabaseBootstrapper;
-use crate::domain::DomainName;
+use crate::domain_gate::HostGate;
 use crate::error::{BootCheckError, TenancyError};
 use crate::gate::SuspendedStatus;
 use crate::identify::Identification;
@@ -51,6 +52,7 @@ use crate::resolve::{
 use crate::tenancy::Tenancy;
 use crate::util::scrub;
 
+mod hosts;
 mod lookup;
 
 /// How long a tenant migration waits for the tenant's lock before it gives up with a conflict.
@@ -67,10 +69,13 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 ///   per tenant by [`TenantMigrator`], and passing it to `with_migrations` too stops boot);
 /// * registers the services [`Tenancy`], [`ConnectionRegistry`], [`TemplateTargets`],
 ///   `dyn` [`TenantRepository`], `dyn` [`Provisioner`], `dyn` [`MigrationLock`], [`Provisioning`],
-///   [`TenantMigrator`], [`Lifecycle`], [`HostPolicy`] and [`Identification`];
+///   [`TenantMigrator`], [`Lifecycle`], [`Domains`](crate::Domains), [`HostPolicy`] and
+///   [`Identification`];
 /// * registers the commands `tenants:create`, `tenants:provision`, `tenants:list`,
-///   `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and
-///   `tenants:install-skill`;
+///   `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete`,
+///   `tenants:domain` and `tenants:install-skill`;
+/// * with [`custom_domains`](Self::custom_domains) only, replaces the framework's host check
+///   with the host gate;
 /// * appends the [`identify_tenant`] global middleware unless `TENANCY_INSTALL_MIDDLEWARE=false`
 ///   or identification is gated (below);
 /// * runs the boot checks and stops boot with a named [`BootCheckError`] on an unsafe setup.
@@ -84,8 +89,8 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// # The identification middleware
 ///
 /// It is **appended**, so it runs after the framework's `TrustHosts`, which this provider leaves
-/// untouched: in production `TrustHosts` rejects a host that is not under `APP_URL`, so custom
-/// domains need those hosts in the application's own `trust_hosts([..])` (0.1 has no per-domain gate). Global
+/// untouched unless [`custom_domains`](Self::custom_domains) is called: in production
+/// `TrustHosts` rejects a host that is not under `APP_URL`. Global
 /// middleware an application prepends, or installs before this one, runs outside any tenant:
 /// keep it free of database access. On a central host the middleware runs the request inside
 /// [`Tenancy::central`], so [`is_central`](crate::tenancy::is_central) is true there. Mark
@@ -126,6 +131,8 @@ struct GateSettings {
     path: Option<i32>,
     authorizer: Option<Arc<dyn Authorizer>>,
     authorize_trusted: bool,
+    /// The host gate is on, and the framework's own host check off.
+    custom_domains: bool,
 }
 
 impl GateSettings {
@@ -149,8 +156,13 @@ impl GateSettings {
         hosts: Arc<HostPolicy>,
         config: &Config,
     ) -> Result<ResolverChain, TenancyError> {
-        let subdomain = SubdomainResolver::over(repository.clone(), hosts.clone());
-        let domain = DomainResolver::over(repository.clone(), hosts);
+        let mut subdomain = SubdomainResolver::over(repository.clone(), hosts.clone());
+        let mut domain = DomainResolver::over(repository.clone(), hosts);
+        // The gate asks the same lookups, so identification need not ask again.
+        if self.custom_domains {
+            subdomain = subdomain.reusing_gate_answers();
+            domain = domain.reusing_gate_answers();
+        }
         let mut chain = ResolverChain::builder()
             .resolver(Arc::new(subdomain), 0)
             .resolver(Arc::new(domain), 0);
@@ -235,6 +247,30 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// Serves tenants on their own domains: **turns the framework's `TrustHosts` host check off
+    /// and puts tenantkit's host gate in its place.** Without this call no host check changes.
+    ///
+    /// The gate is prepended to the global middleware and runs in **every** environment, `local`
+    /// and `testing` included. A request passes only when its host is a central domain, a shared
+    /// host (`TENANCY_SHARED_HOSTS`), the subdomain of an existing tenant or a registered custom
+    /// domain; a `deleted` tenant's hosts are as unknown ones. Everything else is a 400,
+    /// unmatched routes, public files and preflight requests included. Identification then
+    /// refuses, with [`TenancyError::HostUnchecked`] (500), a request that skipped the gate or
+    /// whose host changed after it.
+    ///
+    /// Global middleware that a **later** provider or `with_middleware` prepends runs before the
+    /// gate, which nothing can detect: prepend nothing that trusts the host. A `trust_hosts([..])`
+    /// list of the application still applies, so it narrows the gate and never widens it; the
+    /// list an earlier provider set is replaced.
+    ///
+    /// Domains are added with `tenants:domain` or [`Domains`](crate::Domains). Neither verifies
+    /// who owns a domain; see [`Domains`](crate::Domains).
+    #[must_use]
+    pub fn custom_domains(mut self) -> Self {
+        self.gate.custom_domains = true;
+        self
+    }
+
     /// Adds a bootstrapper after the database bootstrapper and the context carrier, so it is
     /// the innermost layer of every tenant scope.
     #[must_use]
@@ -263,7 +299,7 @@ impl ServiceProvider for TenancyServiceProvider {
         register_database_services(app);
         register_tenancy_services(app, self.extra.clone(), self.tenant_migrations.clone());
         register_provisioning(app, self.seeder.clone());
-        register_identification(app, self.gate.clone());
+        hosts::register(app, self.gate.clone());
         app.commands()
             .add::<CreateTenantCommand>()
             .add::<ProvisionTenantCommand>()
@@ -272,6 +308,7 @@ impl ServiceProvider for TenancyServiceProvider {
             .add::<SuspendTenantCommand>()
             .add::<ActivateTenantCommand>()
             .add::<DeleteTenantCommand>()
+            .add::<DomainCommand>()
             .add::<InstallSkillCommand>();
         if installs_middleware(app.config()) && !self.gate.is_gated() {
             // Global middleware, appended so it runs after the framework's `TrustHosts`, which
@@ -286,6 +323,9 @@ impl ServiceProvider for TenancyServiceProvider {
         let warnings = boot_checks(&self.tenant_migrations, &self.gate, app).await?;
         for warning in warnings {
             log_warning(&warning);
+        }
+        if self.gate.custom_domains {
+            hosts::warn_unserved_app_url(app).await;
         }
         if self.gate.is_gated() && installs_middleware(app.config()) {
             tracing::info!(
@@ -526,36 +566,6 @@ fn register_provisioning(app: &mut Registrar, seeder: Option<Arc<dyn TenantSeede
     });
 }
 
-fn register_identification(app: &mut Registrar, gate: GateSettings) {
-    app.singleton(|app| async move { Ok(host_policy(tenancy_config(app.config())?)?) });
-    app.singleton(move |app| {
-        let gate = gate.clone();
-        async move {
-            let repository = app.resolve::<dyn TenantRepository>().await?;
-            let repository = lookup::identification(&app, repository).await?;
-            let hosts = app.resolve::<HostPolicy>().await?;
-            let chain = gate.chain(repository, hosts.clone(), app.config())?;
-            let identification = Identification::new(chain, hosts);
-            Ok(identification.with_suspended_status(suspended_status(app.config())?))
-        }
-    });
-}
-
-/// The central hosts. An invalid entry names the variable and its position, never its value.
-fn host_policy(tenancy: &TenancyConfig) -> Result<HostPolicy, TenancyError> {
-    let mut central = Vec::with_capacity(tenancy.central_domains.len());
-    for (index, entry) in tenancy.central_domains.iter().enumerate() {
-        let domain = DomainName::parse(entry).map_err(|_| {
-            TenancyError::Config(format!(
-                "TENANCY_CENTRAL_DOMAINS entry {} is not a valid domain name; use bare host names without port, scheme or wildcard",
-                index + 1
-            ))
-        })?;
-        central.push(domain);
-    }
-    Ok(HostPolicy::new(central))
-}
-
 /// Runs every boot check and returns the warnings.
 async fn boot_checks(
     tenant_migrations: &Migrations,
@@ -591,16 +601,31 @@ async fn boot_checks(
     build_targets(app)
         .await
         .map_err(|error| unusable(name, &error.to_string()))?;
+    require_services(app, tenancy, gate).await?;
+    Ok(warnings)
+}
+
+/// Builds what requests will need, so that a service that cannot be built stops boot.
+async fn require_services(
+    app: &Container,
+    tenancy: &TenancyConfig,
+    gate: &GateSettings,
+) -> laravel::Result<()> {
     if tenancy.install_middleware {
         require_service::<Tenancy>(app, "tenancy").await?;
         require_service::<Identification>(app, "identification").await?;
     }
-    if lookup::is_on(config)? {
+    if gate.custom_domains {
+        // With no identification middleware too: the gate runs on every request.
+        require_service::<Tenancy>(app, "tenancy").await?;
+        require_service::<HostGate>(app, "host gate").await?;
+    }
+    if lookup::is_on(app.config())? {
         // With gated or no middleware too: a cache that cannot be built must not wait for the
         // first request or the first write.
         require_service::<dyn TenantRepository>(app, "repository").await?;
     }
-    Ok(warnings)
+    Ok(())
 }
 
 /// The driver and whether the template is configured by URL, or `None` when the connection is
@@ -621,7 +646,8 @@ fn unusable(name: String, reason: &str) -> TenancyError {
     })
 }
 
-/// Fails boot when a service the identification middleware needs cannot be built. The cause is
+/// Fails boot when a service the identification middleware or the host gate needs cannot be
+/// built. The cause is
 /// logged (scrubbed), never put in the error.
 async fn require_service<T: ?Sized + Send + Sync + 'static>(
     app: &Container,
@@ -634,7 +660,7 @@ async fn require_service<T: ?Sized + Send + Sync + 'static>(
             tracing::error!(
                 service,
                 cause,
-                "a service of the identification middleware cannot be built"
+                "a service of the identification middleware or the host gate cannot be built"
             );
             Err(BootCheckError::MiddlewareServiceUnavailable { service }.into())
         }

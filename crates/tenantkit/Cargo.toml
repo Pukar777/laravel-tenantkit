@@ -77,6 +77,10 @@ name = "lookup_cache"
 required-features = ["sqlite"]
 
 [[test]]
+name = "domain_gate"
+required-features = ["sqlite"]
+
+[[test]]
 name = "provider"
 required-features = ["sqlite"]
 

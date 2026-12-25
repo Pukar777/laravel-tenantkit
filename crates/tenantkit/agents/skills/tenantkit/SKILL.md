@@ -29,6 +29,8 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 5. `.env` (SQLite): `DB_CONNECTION=sqlite`, `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc`, `DB_QUEUE_CONNECTION=sqlite`, `TENANCY_CENTRAL_DOMAINS=app.test`. PostgreSQL needs `DATABASE_URL` as a URL.
 6. `cargo run -- migrate`, then `cargo run -- tenants:create acme --domain acme.app.test`. The id is 3 to 40 characters (lowercase letters, digits, underscore; starts with a letter). `--domain` is required. An id with an underscore cannot be a host label.
 
+Only when the app serves tenants on their own domains: call `.custom_domains()` on the provider. It replaces the framework's host check with tenantkit's host gate, in every environment, so a host nobody owns is 400. Never write `trust_hosts(["*"])` yourself, and prepend no global middleware that runs before the gate. Add and remove domains with `cargo run -- tenants:domain <add|remove> <id> <domain>` (or `tenantkit::Domains`). Ownership is **not** verified: ask the user how it is verified before you add one, and in app code pass the authenticated tenant's id, never one from the input. Hosts that serve header or path tenants for everybody go in `TENANCY_SHARED_HOSTS`.
+
 ## 3. Scope rules
 
 - On a tenant host a request handler runs inside that tenant's scope, and the default connection is the tenant's database: use `db::query!` and never name a connection. On a central host the same handler runs in the central scope against the central database, so a tenant-only handler starts with `tenantkit::tenancy::current()?` even when it does not need the tenant; a central-host request then fails closed (500 `NoTenant`) instead of reading central tables.
@@ -78,7 +80,7 @@ pub async fn central_index() -> laravel::Result<Json<Value>> {
 }
 ```
 
-**Seeding and events.** To give every new tenant its first rows, implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider::new(..).seeder(MySeeder)`. It runs inside the tenant's scope after the tenant migrations and **must be idempotent** (a resume can seed again). `tenantkit::events` (`TenantCreated`, `TenantProvisioned`, `TenantProvisioningFailed`, `DomainAdded`) are framework events, delivered at most once after the central commit; do not put required setup in a listener.
+**Seeding and events.** To give every new tenant its first rows, implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider::new(..).seeder(MySeeder)`. It runs inside the tenant's scope after the tenant migrations and **must be idempotent** (a resume can seed again). `tenantkit::events` (`TenantCreated`, `TenantProvisioned`, `TenantProvisioningFailed`, `DomainAdded`, `DomainRemoved`) are framework events, delivered at most once after the central commit; do not put required setup in a listener.
 
 ## 4. Boot errors
 
@@ -101,7 +103,9 @@ A boot error stops the app; every command exits 1 and prints `booting ... failed
 | `LookupCacheStoreRefused` | the cache store `{store}` cannot hold tenant lookups: set TENANCY_LOOKUP_CACHE_STORE to a `redis` store (`memory` is accepted only when APP_ENV is local or testing), or set TENANCY_LOOKUP_CACHE_TTL=0 | Use a `redis` store, or turn the cache off. Never change `APP_ENV` to make `memory` pass. |
 | `LookupCacheKeyMissing` | the tenant lookup cache encrypts its entries and needs APP_KEY; set it, or set TENANCY_LOOKUP_CACHE_TTL=0 | Set `APP_KEY`. |
 | `LookupCacheRepositoryUnfenced` | the tenant lookup cache needs the provider's repository, which invalidates it on every write; remove the application's own `dyn TenantRepository` binding, or set TENANCY_LOOKUP_CACHE_TTL=0 | Remove the binding, or turn the cache off. |
-| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. A header resolver name must be a valid HTTP header name. |
+| `MiddlewareServiceUnavailable` | the identification middleware or the host gate needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. A header resolver name must be a valid HTTP header name. |
+| `SharedHostInvalid` | TENANCY_SHARED_HOSTS entry {position} is not a valid domain name; use bare host names without port, scheme or wildcard | Fix that entry. |
+| `SharedHostIsCentral` | TENANCY_SHARED_HOSTS entry {position} is also in TENANCY_CENTRAL_DOMAINS; a host is central or shared, not both | Take the host out of one list. |
 
 ## 5. HTTP outcomes
 
@@ -129,8 +133,8 @@ This makes the application **gated**:
 | 403 | The authorizer denied the signed-in user for this tenant, or the tenant is `suspended` ("access refused"). | Check the membership data and `tenants:list`. Never loosen the authorizer to make it pass. Activate a suspended tenant only when the user asks. |
 | 404 | Unknown host, unknown subdomain, unknown claimed id or deleted tenant. All look the same. Also `tenant_only` or `central_only` refusing, and a path tenant on a route not under `/{tenant}`. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`, and the route with its middleware and pattern. A log line `tenant_only ran without identify_tenant before it` means `identify_tenant` is missing from the route or comes after it. Never remove the middleware to get rid of a 404. |
 | 503 | The tenant exists but is not `ready` (also a `suspended` one with `TENANCY_SUSPENDED_STATUS=503`). | `tenants:list`. For `failed` or `pending`: `tenants:provision <id>`. For `provisioning`: `resume` and `tenants:provision <id>` refuse it; see "Provisioning" in `limits-and-operations.md` before you use `--force` or `take_over`. |
-| 400 | The host is stated two ways, the tenant header is sent twice, or the resolvers disagree (host, header, path name different tenants). In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
-| 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), `PathWithoutRoute` (`identify_tenant` is global middleware beside a path resolver), or the tenant registry is down (never served as central). | Check `is_central()` for the route, or make `identify_tenant` route middleware. Do not catch the error. |
+| 400 | The host is stated two ways, the tenant header is sent twice, or the resolvers disagree (host, header, path name different tenants). With `custom_domains()`: a host that is not central, shared, an existing tenant's subdomain or a registered domain (a deleted tenant's too), or one with a trailing dot. Without it, in production: a host that is not under `APP_URL` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`); check `tenants:list` and the two host lists; for a custom domain see "Trusted hosts and custom domains". Never `trust_hosts(["*"])`, and never remove the gate. |
+| 500 | `HostUnchecked` (with `custom_domains()`: a middleware dropped the host gate or changed the host after it), `NoTenant` (tenant-only code ran on a central host or outside a scope), `PathWithoutRoute` (`identify_tenant` is global middleware beside a path resolver), or the tenant registry is down (never served as central). | Check `is_central()` for the route, or make `identify_tenant` route middleware. Do not catch the error. |
 
 ## 6. Testing
 
@@ -182,6 +186,7 @@ async fn a_tenant_never_reads_another_tenants_rows(app: Application) {
     app.get("http://acme.app.test/api/tasks").await.assert_ok().assert_see("acme-only");
     // assert_ok first: an error page never contains the row, so without it this line proves nothing.
     app.get("http://globex.app.test/api/tasks").await.assert_ok().assert_dont_see("acme-only");
+    // 400 instead of 404 with `custom_domains()`: the host gate refuses unknown hosts.
     app.get("http://nobody.app.test/api/tasks").await.assert_status(404);
     // A central host is never served as a tenant or from central tables.
     app.get("http://app.test/api/tasks").await.assert_status(500);
@@ -192,7 +197,8 @@ Write this isolation test for every tenant-scoped route before you say the work 
 
 ## 7. Never do
 
-- `trust_hosts(["*"])`. List each custom domain by name.
+- `trust_hosts(["*"])`. For custom domains call `custom_domains()`.
+- Add a domain to a tenant without the user saying how ownership was verified, or take the tenant id for a domain change from request input.
 - Set `TENANCY_ALLOW_DESTRUCTIVE=true`, except as a one-off operator task. Never in a committed env file, a test setup or a script.
 - Remove or reorder the identification middleware, or set `TENANCY_INSTALL_MIDDLEWARE=false`, to make a 404 go away.
 - Write an authorizer that returns `Allow` without checking the user against the tenant.

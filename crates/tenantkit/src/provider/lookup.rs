@@ -1,5 +1,5 @@
 //! The lookup cache's part of the provider: the repository that fences it and the lookups of
-//! identification. With `TENANCY_LOOKUP_CACHE_TTL=0`, the default, no cache store is touched
+//! identification and the host gate. With `TENANCY_LOOKUP_CACHE_TTL=0`, the default, no cache store is touched
 //! and both are the plain SQL repository.
 
 use std::sync::Arc;
@@ -64,7 +64,8 @@ pub(super) fn register(app: &mut Registrar) {
     });
 }
 
-/// What identification looks tenants up with: the cache over `repository` while it is on.
+/// What identification and the host gate look tenants up with: the cache over `repository` while
+/// it is on.
 pub(super) async fn identification(
     app: &Container,
     repository: Arc<dyn TenantRepository>,

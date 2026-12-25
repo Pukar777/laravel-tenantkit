@@ -138,6 +138,7 @@ macro_rules! cfg_db {
     ($($item:item)*) => { $( #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))] $item )* };
 }
 
+mod admitted;
 mod authorize;
 pub mod bootstrap;
 pub mod carrier;
@@ -160,6 +161,8 @@ cfg_db! {
     pub mod boot;
     pub mod commands;
     pub mod database;
+    mod domain_gate;
+    mod domains;
     pub mod events;
     mod lifecycle;
     pub mod migrate;
@@ -191,6 +194,7 @@ pub use tenant::{NewTenant, Tenant, TenantRef};
 cfg_db! {
     pub use boot::{BootInputs, BootWarning, run_boot_checks};
     pub use database::DatabaseBootstrapper;
+    pub use domains::Domains;
     pub use lifecycle::{DeleteConfirmation, Lifecycle};
     pub use provider::TenancyServiceProvider;
     pub use migrate::{MigrationLock, SqliteFileLock, TenantMigrator};

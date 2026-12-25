@@ -33,6 +33,9 @@ pub use builder::ResolverChainBuilder;
 pub use chain::{ChainMode, ResolverChain};
 pub use host::normalize_host;
 pub(crate) use host::{host_is_ambiguous, request_host};
+cfg_db! {
+    pub(crate) use host::authority;
+}
 
 cfg_db! {
     pub use domain::DomainResolver;
@@ -93,7 +96,10 @@ cfg_db! {
     }
 }
 
-/// Which hosts are the application's own (central) hosts.
+/// Which hosts are the application's own (central) hosts, and which are shared ones.
+///
+/// A **shared** host (`TENANCY_SHARED_HOSTS`) serves tenants that a header or a path names: it
+/// is never central, and the host itself never names a tenant, even under a central domain.
 ///
 /// Matching is on whole labels: `evilapp.test` and `app.test.evil.com` are not under `app.test`.
 /// With several central domains that overlap (`app.test` and `eu.app.test`) a host that equals
@@ -101,13 +107,30 @@ cfg_db! {
 #[derive(Clone, Debug, Default)]
 pub struct HostPolicy {
     central: Vec<DomainName>,
+    shared: Vec<DomainName>,
 }
 
 impl HostPolicy {
     /// A policy with these central domains. An empty list treats nothing as central.
     #[must_use]
     pub fn new(central: Vec<DomainName>) -> Self {
-        Self { central }
+        Self {
+            central,
+            shared: Vec::new(),
+        }
+    }
+
+    /// The same policy with these shared hosts.
+    #[must_use]
+    pub fn with_shared(mut self, shared: Vec<DomainName>) -> Self {
+        self.shared = shared;
+        self
+    }
+
+    /// Whether `host` is exactly a shared host.
+    #[must_use]
+    pub fn is_shared(&self, host: &DomainName) -> bool {
+        self.shared.contains(host)
     }
 
     /// The central domains.
@@ -133,10 +156,10 @@ impl HostPolicy {
 
     /// The tenant label of `host`: its single leftmost label when `host` is exactly one label
     /// below a central domain. `None` for a central domain, for two or more labels below one
-    /// (`a.b.central`) and for a host outside every central domain.
+    /// (`a.b.central`), for a host outside every central domain and for a shared host.
     #[must_use]
     pub fn tenant_label<'h>(&self, host: &'h DomainName) -> Option<&'h str> {
-        if self.is_central(host) {
+        if self.is_central(host) || self.is_shared(host) {
             return None;
         }
         self.central.iter().find_map(|central| {

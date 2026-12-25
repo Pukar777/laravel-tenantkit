@@ -74,8 +74,9 @@ pub struct TenantDeleted {
     pub id: TenantId,
 }
 
-/// [`Provisioning`](crate::Provisioning) attached a domain to a tenant. A domain added through
-/// the repository dispatches nothing.
+/// [`Provisioning`](crate::Provisioning) or [`Domains::add`](crate::Domains::add) (which
+/// `tenants:domain add` runs) attached a domain to a tenant. A domain added through the
+/// repository dispatches nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DomainAdded {
@@ -85,7 +86,8 @@ pub struct DomainAdded {
     pub domain: DomainName,
 }
 
-/// A domain was removed from a tenant. Not dispatched by this release.
+/// [`Domains::remove`](crate::Domains::remove) (which `tenants:domain remove` runs) detached a
+/// domain from a tenant. A domain removed through the repository dispatches nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DomainRemoved {

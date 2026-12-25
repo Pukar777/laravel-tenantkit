@@ -1,12 +1,13 @@
 //! The console commands `tenants:create`, `tenants:provision`, `tenants:list`,
-//! `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and
-//! `tenants:install-skill`.
+//! `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete`, `tenants:domain`
+//! and `tenants:install-skill`.
 //!
 //! The provider registers them. None prints a connection URL or a password: the only texts they
 //! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`];
 //! `tenants:install-skill` prints paths relative to the application base path only.
 
 mod create;
+mod domain;
 mod install_skill;
 mod lifecycle;
 mod list;
@@ -15,7 +16,11 @@ mod provision;
 
 use laravel::console::Console;
 
+use crate::repository::TenantRepository;
+use crate::util::scrub;
+
 pub use create::CreateTenantCommand;
+pub use domain::DomainCommand;
 pub use install_skill::InstallSkillCommand;
 pub use lifecycle::{ActivateTenantCommand, DeleteTenantCommand, SuspendTenantCommand};
 pub use list::ListTenantsCommand;
@@ -42,6 +47,8 @@ pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Resul
         }
         TenancyError::AlreadyExists
         | TenancyError::DomainTaken
+        | TenancyError::DomainsFrozen
+        | TenancyError::DomainNotOwned
         | TenancyError::TenantNotFound
         | TenancyError::OrphanUnmarked
         | TenancyError::OrphanForeign
@@ -64,6 +71,21 @@ pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Resul
         }
         other => Err(other.into()),
     }
+}
+
+/// Drops the cached tenant lookups after a saved change, and returns the exit status. Without
+/// a lookup cache there is nothing to do.
+pub(crate) async fn drop_lookups(console: &mut Console, repository: &dyn TenantRepository) -> u8 {
+    let Err(error) = repository.invalidate_lookups().await else {
+        return 0;
+    };
+    console.error(scrub(&error.to_string()));
+    console.error(
+        "the change was saved, but cached tenant lookups may serve the old state for at most \
+         TENANCY_LOOKUP_CACHE_TTL seconds; when the cache works again, run this command again \
+         to drop them",
+    );
+    FAILED
 }
 
 /// `1 tenant`, `2 tenants`.

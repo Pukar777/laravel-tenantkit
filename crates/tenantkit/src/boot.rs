@@ -1,5 +1,6 @@
 //! The boot checks: pure functions that refuse an unsafe tenancy configuration (INV-3).
 
+mod hosts;
 mod lookup;
 mod untrusted;
 
@@ -16,6 +17,7 @@ use crate::config::TenancyConfig;
 use crate::error::BootCheckError;
 use crate::gate::SuspendedStatus;
 
+pub(crate) use hosts::shared_hosts;
 pub(crate) use untrusted::is_dev_environment;
 
 /// What the boot checks read. Everything is borrowed, so the checks run without an application.
@@ -96,15 +98,17 @@ pub enum BootWarning {
 ///    ([`BootCheckError::TemplateConnectionUnusable`]);
 /// 6. a central domain exists while the provider installs the identification middleware
 ///    ([`BootCheckError::CentralDomainsMissing`]);
-/// 7. an authorizer exists when identification needs one: for an untrusted resolver, unless the
+/// 7. every shared host is a host name ([`BootCheckError::SharedHostInvalid`]) and none is a
+///    central domain ([`BootCheckError::SharedHostIsCentral`]);
+/// 8. an authorizer exists when identification needs one: for an untrusted resolver, unless the
 ///    development flag is set in a local or testing environment, and always for authorized
 ///    trusted resolutions ([`BootCheckError::AuthorizerMissing`]);
-/// 8. the suspended status is 403 or 503 ([`BootCheckError::SuspendedStatusInvalid`]);
-/// 9. only with `TENANCY_LOOKUP_CACHE_TTL` above 0: the two lifetimes are in range
-///    ([`BootCheckError::LookupCacheTtlInvalid`]), the store is `redis`, or `memory` in a local
-///    or testing environment ([`BootCheckError::LookupCacheStoreRefused`]), the application has
-///    a key ([`BootCheckError::LookupCacheKeyMissing`]) and the repository fences the cache
-///    ([`BootCheckError::LookupCacheRepositoryUnfenced`]).
+/// 9. the suspended status is 403 or 503 ([`BootCheckError::SuspendedStatusInvalid`]);
+/// 10. only with `TENANCY_LOOKUP_CACHE_TTL` above 0: the two lifetimes are in range
+///     ([`BootCheckError::LookupCacheTtlInvalid`]), the store is `redis`, or `memory` in a local
+///     or testing environment ([`BootCheckError::LookupCacheStoreRefused`]), the application has
+///     a key ([`BootCheckError::LookupCacheKeyMissing`]) and the repository fences the cache
+///     ([`BootCheckError::LookupCacheRepositoryUnfenced`]).
 ///
 /// No error text holds a connection URL, a password or the value of an environment variable.
 ///
@@ -120,6 +124,7 @@ pub fn run_boot_checks(inputs: &BootInputs<'_>) -> Result<Vec<BootWarning>, Boot
     if inputs.tenancy.install_middleware && inputs.tenancy.central_domains.is_empty() {
         return Err(BootCheckError::CentralDomainsMissing);
     }
+    hosts::check(inputs.tenancy)?;
     let unauthorized = untrusted::check(inputs)?;
     SuspendedStatus::try_from(inputs.tenancy.suspended_status)?;
     let process_local = lookup::check(inputs)?;

@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use laravel::http::Request;
 
+use crate::admitted::Admitted;
+use crate::domain::DomainName;
 use crate::error::TenancyError;
 use crate::gate::{SuspendedStatus, gate};
 use crate::resolve::{HostPolicy, ResolverChain, host_is_ambiguous, request_host};
@@ -51,6 +53,8 @@ pub struct Identification {
     chain: ResolverChain,
     hosts: Arc<HostPolicy>,
     suspended: SuspendedStatus,
+    /// With custom domains: only a request the host gate admitted is identified.
+    behind_host_gate: bool,
 }
 
 impl Identification {
@@ -61,6 +65,7 @@ impl Identification {
             chain,
             hosts,
             suspended: SuspendedStatus::default(),
+            behind_host_gate: false,
         }
     }
 
@@ -69,6 +74,16 @@ impl Identification {
     #[must_use]
     pub fn with_suspended_status(mut self, suspended: SuspendedStatus) -> Self {
         self.suspended = suspended;
+        self
+    }
+
+    /// Refuses a request that the host gate did not admit, or whose host changed after it.
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql", feature = "sqlite")),
+        allow(dead_code)
+    )]
+    pub(crate) fn requiring_host_gate(mut self) -> Self {
+        self.behind_host_gate = true;
         self
     }
 
@@ -85,6 +100,9 @@ impl Identification {
     ///   repeated `Host` header, a `Host` that disagrees with the URI authority or HTTP/2
     ///   `:authority`, or more than one `X-Forwarded-Host` value), checked before anything
     ///   else; or the resolvers disagree.
+    /// * [`TenancyError::HostUnchecked`] (500): with
+    ///   [`custom_domains`](crate::TenancyServiceProvider::custom_domains), the request did not
+    ///   pass the host gate, or its host is not the one that did.
     /// * [`TenancyError::Unauthenticated`] (401) and [`TenancyError::Forbidden`] (403): the
     ///   [`Authorizer`](crate::Authorizer) did not allow the claimed tenant.
     /// * Every other resolver or authorizer error, unchanged.
@@ -97,7 +115,11 @@ impl Identification {
                 sources: vec!["host header", "uri authority"],
             });
         }
-        let Some(host) = request_host(request) else {
+        let host = request_host(request);
+        if self.behind_host_gate && !admitted_as(request, host.as_ref()) {
+            return Err(TenancyError::HostUnchecked);
+        }
+        let Some(host) = host else {
             return Err(TenancyError::TenantNotFound);
         };
         if self.hosts.is_central(&host) {
@@ -111,6 +133,12 @@ impl Identification {
             None => Err(TenancyError::TenantNotFound),
         }
     }
+}
+
+/// Whether the host gate admitted `request` with the host it has now.
+fn admitted_as(request: &Request, host: Option<&DomainName>) -> bool {
+    let admitted = Admitted::of(request).map(Admitted::host);
+    admitted.is_some() && admitted == host
 }
 
 #[cfg(test)]

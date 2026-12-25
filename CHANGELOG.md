@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `TenancyConfig` has a new field, `shared_hosts`, so code that builds it with a struct literal must set it.
+- **Breaking:** `TenancyError` has the new variants `DomainsFrozen` (409), `DomainNotOwned` (404) and `HostUnchecked` (500), and `BootCheckError` `SharedHostInvalid` and `SharedHostIsCentral`, which matters to a `match` without a wildcard arm. The text of `MiddlewareServiceUnavailable` names the host gate too.
+- **Breaking:** `TenantRepository::add_domain` of the SQL repository refuses a `deleted` tenant (`TenancyError::DomainsFrozen`), and a custom repository should too.
+- With `custom_domains()` only: a host that nobody vouches for is **400**, not 404 or served. That covers unknown hosts and subdomains, names two or more labels below a central domain, `deleted` tenants' hosts, unlisted `www`, IP and `localhost` hosts and hosts with a trailing dot, on unmatched routes, public files and preflight requests too, and in `local` and `testing` as well. See "Trusted hosts and custom domains" in `limits-and-operations.md`. Without the call, no request is answered differently, except through `TENANCY_SHARED_HOSTS`.
 - **Breaking:** the path resolver reads a tenant only on a route whose pattern starts with `/{tenant}`, such as a group with `prefix("/{tenant}")`. A path tenant on a route declared any other way (`/api/{tenant}/..`, API routes with the default `/api` prefix, a `{account}` parameter, the root fallback) is no longer resolved.
 - **Breaking:** `PathResolver` needs a matched route. Where there is none, as in global middleware, it returns the new `TenancyError::PathWithoutRoute` (500), so with a path resolver `identify_tenant` must be route middleware.
 - A `deleted` tenant claimed by a header or a path is treated like an unknown id, also beside a tenant's host or another claim (before: 400 `AmbiguousTenant`).
@@ -48,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TenancyServiceProvider::custom_domains`: serves tenants on their own domains by replacing the framework's `TrustHosts` check with tenantkit's host gate. Off unless called.
+- `tenantkit::Domains` and the command `tenants:domain <add|remove> <id> <domain>`. **Domain ownership is not verified**: verify it before you add a domain. `DomainRemoved` is now dispatched.
+- `TENANCY_SHARED_HOSTS`: hosts that serve header or path tenants and never name a tenant by themselves. `tenants:create --domain` refuses them. `HostPolicy::with_shared` and `is_shared`.
 - The tenant lookup cache, off by default: `TENANCY_LOOKUP_CACHE_TTL`, `TENANCY_LOOKUP_CACHE_NEGATIVE_TTL` and `TENANCY_LOOKUP_CACHE_STORE`. It caches identification's lookups (encrypted, in Redis) and every write through the bound repository drops them. Stale answers are bounded by the TTL; see "The lookup cache" in `limits-and-operations.md`.
 - `TenantRepository::remove_domain` (the default returns `TenancyError::Unsupported`; the domains of a `deleted` tenant stay reserved), `invalidate_lookups` and `fences_lookups`. Call `invalidate_lookups` after changing `tenants` or `domains` with raw SQL. `tenants:suspend`, `tenants:activate` and `tenants:delete` call it, and exit 1 when it fails although the change was saved.
 - The boot checks `LookupCacheStoreRefused`, `LookupCacheKeyMissing`, `LookupCacheRepositoryUnfenced` and `LookupCacheTtlInvalid`, and the warning `LookupCacheProcessLocal`.

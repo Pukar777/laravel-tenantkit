@@ -172,19 +172,25 @@ The identification middleware as this guide sets it up looks at the host of ever
 | exactly a `TENANCY_CENTRAL_DOMAINS` entry (`app.test`) | central: no tenant |
 | one label under a central domain (`acme.app.test`) | the tenant whose id is `acme`, if it exists |
 | a host outside every central domain (`globex.example.test`) | the tenant that owns that domain in the `domains` table |
-| anything else, or a host that is not valid | 404 |
+| anything else, or a host that is not valid | 404 (400 with `custom_domains()`) |
 | a `suspended` tenant | 403 (503 with `TENANCY_SUSPENDED_STATUS=503`) |
 | any other tenant that exists but is not `ready` | 503 |
-| a tenant that was deleted | 404 |
+| a tenant that was deleted | 404 (400 with `custom_domains()`) |
 
 Details that follow from the table:
 
 - The subdomain form uses the tenant **id**. It needs no `domains` row. A domain row under a central domain (such as `acme.app.test` above) is stored but never used to identify a tenant. Domain rows matter for hosts outside your central domains.
 - An id with an underscore cannot be a host name, so such a tenant is reachable only through its own domains. `tenants:create` warns about it (only when the middleware is installed and `TENANCY_CENTRAL_DOMAINS` is set).
-- A request never falls back to central. A host that does not resolve is a 404, not your central application.
+- A request never falls back to central. A host that does not resolve is a 404 (400 with `custom_domains()`), not your central application.
 - A request that names its host two different ways (two `Host` headers, or a `Host` that disagrees with the URL's authority) is refused with 400.
 
-In production the framework's own `TrustHosts` runs first and rejects hosts that are not under `APP_URL`. Custom domains need an explicit list. See [limits-and-operations.md](limits-and-operations.md).
+In production the framework's own `TrustHosts` runs first and rejects hosts that are not under `APP_URL`. To serve custom domains, call `custom_domains()` on the provider: tenantkit's host gate then replaces that check, and a host that nobody owns is **400** instead of 404.
+
+```rust,ignore
+providers.add(TenancyServiceProvider::new(tenant_migrations()).custom_domains());
+```
+
+Add a domain with `tenants:domain add <id> <domain>`, **after** you have verified that the tenant owns it: tenantkit does not. See "Trusted hosts and custom domains" in [limits-and-operations.md](limits-and-operations.md).
 
 ## 7. Pin everything else the framework stores in the database
 

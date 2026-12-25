@@ -678,3 +678,88 @@ async fn the_domain_of_a_deleted_tenant_cannot_be_released(app: Application) {
     let taken = repo.add_domain(&id("globex"), &shop).await;
     assert!(matches!(taken, Err(TenancyError::DomainTaken)), "{taken:?}");
 }
+
+#[laravel::test(app = create)]
+async fn add_domain_refuses_a_deleted_tenant(app: Application) {
+    migrated(&app).await;
+    let repo = repository();
+    create_tenant(&repo, "acme", &["shop.example.test"])
+        .await
+        .unwrap();
+    assert!(
+        repo.transition(&id("acme"), TenantStatus::Pending, TenantStatus::Deleted)
+            .await
+            .unwrap()
+    );
+
+    let refused = repo
+        .add_domain(&id("acme"), &domain("new.example.test"))
+        .await;
+
+    assert!(
+        matches!(refused, Err(TenancyError::DomainsFrozen)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        repo.domains_of(&id("acme")).await.unwrap(),
+        [domain("shop.example.test")]
+    );
+}
+
+/// The central migrations on the PostgreSQL connection `pg`.
+#[cfg(feature = "postgres")]
+struct PgCentral;
+
+#[cfg(feature = "postgres")]
+impl laravel::foundation::ServiceProvider for PgCentral {
+    fn register(&self, app: &mut laravel::container::Registrar) {
+        app.migrations().add(tenantkit::central_migrations());
+    }
+}
+
+/// The insert of a domain on PostgreSQL: its parameters in a `SELECT` list must bind.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server: TENANTKIT_TEST_PG_URL"]
+async fn add_domain_refuses_a_deleted_tenant_on_postgres() {
+    let url = std::env::var("TENANTKIT_TEST_PG_URL").expect("set TENANTKIT_TEST_PG_URL");
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DB_CONNECTION", "pg")
+        .with_env("DATABASE_URL", url)
+        .with_providers(|providers| {
+            providers.add(PgCentral);
+        })
+        .create();
+    app.scope(async || {
+        migrated(&app).await;
+        let repo = SqlTenantRepository::new("pg");
+        let run = std::process::id();
+        let tenant = id(&format!("pg_{run}"));
+        let name = |label: &str| domain(&format!("{label}-{run}.example.test"));
+        repo.create(&NewTenant::new(tenant.clone()), &[])
+            .await
+            .unwrap();
+
+        repo.add_domain(&tenant, &name("first")).await.unwrap();
+        let taken = repo.add_domain(&tenant, &name("first")).await;
+        assert!(matches!(taken, Err(TenancyError::DomainTaken)), "{taken:?}");
+        let unknown = repo.add_domain(&id("nobody_here"), &name("x")).await;
+        assert!(
+            matches!(unknown, Err(TenancyError::TenantNotFound)),
+            "{unknown:?}"
+        );
+        assert!(
+            repo.transition(&tenant, TenantStatus::Pending, TenantStatus::Deleted)
+                .await
+                .unwrap()
+        );
+        let refused = repo.add_domain(&tenant, &name("second")).await;
+        assert!(
+            matches!(refused, Err(TenancyError::DomainsFrozen)),
+            "{refused:?}"
+        );
+        assert_eq!(repo.domains_of(&tenant).await.unwrap(), [name("first")]);
+    })
+    .await;
+}

@@ -7,7 +7,7 @@
 use laravel::console::{Console, clap};
 use laravel::container::Inject;
 
-use super::{FAILED, fail};
+use super::{FAILED, drop_lookups, fail};
 use crate::error::TenancyError;
 use crate::gate::is_deleted;
 use crate::id::TenantId;
@@ -126,21 +126,6 @@ impl DeleteTenantCommand {
             Err(error) => report(console, &lifecycle, &*repository, &id, error).await,
         }
     }
-}
-
-/// Drops the cached tenant lookups after a saved change, and returns the exit status. Without
-/// a lookup cache there is nothing to do.
-async fn drop_lookups(console: &mut Console, repository: &dyn TenantRepository) -> u8 {
-    let Err(error) = repository.invalidate_lookups().await else {
-        return 0;
-    };
-    console.error(scrub(&error.to_string()));
-    console.error(
-        "the change was saved, but cached tenant lookups may serve the old state for at most \
-         TENANCY_LOOKUP_CACHE_TTL seconds; when the cache works again, run this command again \
-         to drop them",
-    );
-    FAILED
 }
 
 /// A lifecycle command's failure. `Conflict` gets its own text: these commands take no run

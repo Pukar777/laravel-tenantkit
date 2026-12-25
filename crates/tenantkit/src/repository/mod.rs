@@ -76,12 +76,14 @@ pub trait TenantRepository: Send + Sync + 'static {
         domains: &'a [DomainName],
     ) -> BoxFuture<'a, Result<Tenant, TenancyError>>;
 
-    /// Attaches a domain to an existing tenant.
+    /// Attaches a domain to an existing tenant that is not `deleted`: an implementation checks
+    /// that in the same write, as for [`remove_domain`](Self::remove_domain).
     ///
     /// # Errors
     ///
-    /// [`TenancyError::TenantNotFound`] for an unknown tenant, [`TenancyError::DomainTaken`]
-    /// when the domain is already assigned, [`TenancyError::Database`] otherwise.
+    /// [`TenancyError::TenantNotFound`] for an unknown tenant, [`TenancyError::DomainsFrozen`]
+    /// for a `deleted` one, [`TenancyError::DomainTaken`] when the domain is already assigned,
+    /// [`TenancyError::Database`] otherwise.
     fn add_domain<'a>(
         &'a self,
         id: &'a TenantId,

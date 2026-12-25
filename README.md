@@ -56,7 +56,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 - No isolation of the cache, queues and jobs, file storage, mail or sessions.
 - No shared-database or schema-per-tenant strategy.
 - No MySQL or MariaDB provisioning.
-- No per-domain verification. `tenant_only` and `central_only` route middleware exist, but nothing detects a route you forget to mark.
+- No verification that a tenant owns its custom domain. `tenant_only` and `central_only` route middleware exist, but nothing detects a route you forget to mark.
 
 The full list, with what to do about each, is in [limits-and-operations.md](crates/tenantkit/docs/limits-and-operations.md).
 

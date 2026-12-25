@@ -28,6 +28,12 @@ pub struct TenancyConfig {
     #[env("TENANCY_CENTRAL_DOMAINS", separator = ",")]
     pub central_domains: Vec<String>,
 
+    /// Hosts such as `api.example.com` that serve tenants named by a header or a path, never by
+    /// the host itself. Env `TENANCY_SHARED_HOSTS`, comma-separated bare host names. Default:
+    /// none. A shared host may be under a central domain, but may not be one.
+    #[env("TENANCY_SHARED_HOSTS", separator = ",")]
+    pub shared_hosts: Vec<String>,
+
     /// Maximum connections in each tenant's pool. Env `TENANCY_POOL_MAX_CONNECTIONS`. Default 2.
     #[env("TENANCY_POOL_MAX_CONNECTIONS", default = 2)]
     pub pool_max_connections: u32,
@@ -224,6 +230,7 @@ mod tests {
         assert_eq!(config.central_connection, None);
         assert_eq!(config.template_connection, None);
         assert!(config.central_domains.is_empty());
+        assert!(config.shared_hosts.is_empty());
         assert_eq!(config.pool_max_connections, 2);
         assert_eq!(config.pool_idle_timeout, Duration::from_secs(60));
         assert_eq!(config.max_active_pools, None);
@@ -317,6 +324,7 @@ mod tests {
     fn reads_env_with_prefix_and_separator() {
         let env: Env = [
             ("TENANCY_CENTRAL_DOMAINS", "a.test,b.test"),
+            ("TENANCY_SHARED_HOSTS", "api.a.test, api.b.test,"),
             ("TENANCY_POOL_MAX_CONNECTIONS", "4"),
             ("TENANCY_POOL_IDLE_TIMEOUT", "30"),
             ("TENANCY_MAX_ACTIVE_POOLS", "7"),
@@ -332,6 +340,7 @@ mod tests {
             config.central_domains,
             vec!["a.test".to_owned(), "b.test".to_owned()]
         );
+        assert_eq!(config.shared_hosts, ["api.a.test", "api.b.test"]);
         assert_eq!(config.pool_max_connections, 4);
         assert_eq!(config.pool_idle_timeout, Duration::from_secs(30));
         assert_eq!(config.max_active_pools, Some(7));

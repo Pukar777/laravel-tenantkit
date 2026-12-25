@@ -47,7 +47,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 - Creates a tenant's database, runs your tenant migrations in it, and tracks its status.
 - Refuses to start when the configuration is unsafe (for example a queue that would store jobs in a tenant's database).
 - Suspends, activates and deletes tenants. A suspended tenant is refused over HTTP, by `tenancy::run_active` (jobs, scheduled tasks, commands) and by `tenants:migrate`.
-- Fails closed: an unknown host or a `deleted` tenant is a 404, a `suspended` tenant is a 403 (503 with `TENANCY_SUSPENDED_STATUS=503`), a `pending`, `provisioning` or `failed` tenant is a 503, an ambiguous host is a 400, and code outside a tenant scope has no tenant.
+- Fails closed: an unknown host or a `deleted` tenant is a 404 (400 with the host gate of `custom_domains()`, which serves custom domains; ownership of a domain is not verified), a `suspended` tenant is a 403 (503 with `TENANCY_SUSPENDED_STATUS=503`), a `pending`, `provisioning` or `failed` tenant is a 503, an ambiguous host is a 400, and code outside a tenant scope has no tenant.
 
 ## Install
 
