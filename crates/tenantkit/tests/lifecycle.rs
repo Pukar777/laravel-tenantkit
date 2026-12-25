@@ -10,6 +10,8 @@ mod common;
 mod delete;
 #[path = "lifecycle/gate.rs"]
 mod gate;
+#[path = "lifecycle/live_runs.rs"]
+mod live_runs;
 #[cfg(feature = "postgres")]
 #[path = "lifecycle/postgres.rs"]
 mod postgres;

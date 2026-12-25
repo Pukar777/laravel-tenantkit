@@ -53,7 +53,7 @@ The domain gate (M2-09), the tenant cache store for apps (M4), commits.
 4. **`tenant_only`** must come after `identify_tenant` on gated routes (M2-07 decision 2).
 
 ## Added 2026-12-25 (from the M2-06 review)
-Items 1 to 3 are a small fix to `provision/mod.rs` that is independent of the cache. Do it first, as its own reviewed commit. The reviewer's probes for them were in `target/m2-06/review/reviewer-tests/round3-probe.rs.txt` (git-ignored, may be gone).
+**Items 1 and 2, and the test timeout of item 3, moved to [M2-06b](M2-06b-destroy-hardening.md)**, a small fix that is independent of the cache and lands first. The reviewer's probes for them were in `target/m2-06/review/reviewer-tests/round3-probe.rs.txt` (git-ignored, may be gone).
 1. **`Provisioning::destroy` on an id without a row can drop a tenant created meanwhile (required, data loss).** A direct call with destructive operations allowed, for an id that has no `tenants` row, drops the database if the same id is created before the second marker proof. `Lifecycle::delete` and `tenants:delete` are not affected: they refuse a missing row first. Refuse when `mark_deleted` found no row, or read the row again just before the drop.
    - Test: `destroy_without_a_row_never_drops_a_tenant_created_meanwhile`.
 2. **A retried drop can leave a `deleted` tenant's pool open (required, low).** If the row is already `deleted`, the first proof opens a pool; when the row read in `mark_deleted` then fails or is cancelled, no guard exists yet. Create the guard before the first proof when the row is `deleted` on entry.

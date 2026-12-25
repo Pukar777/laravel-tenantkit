@@ -30,6 +30,22 @@ pub(super) struct Wrapped {
     pub(super) stall: Mutex<Option<Stall>>,
     /// Stops the first status write before it is made, until the test lets it go on.
     pub(super) stall_write: Mutex<Option<Stall>>,
+    /// Every `find` from now on fails.
+    pub(super) fail_find: AtomicBool,
+    /// Stops the first state read once it has read, until the test lets it go on.
+    pub(super) stall_state: Mutex<Option<Stall>>,
+    /// What the second state read answers instead of the truth.
+    pub(super) second_state: Option<SecondState>,
+    pub(super) state_reads: AtomicUsize,
+    pub(super) finds: AtomicUsize,
+}
+
+/// A lie about the row, told to the second state read. The token stays the real one.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SecondState {
+    Says(TenantStatus),
+    NoRow,
+    Fails,
 }
 
 /// A place where a call waits: `reached` is notified when it gets there; `go` lets it go on.
@@ -49,6 +65,11 @@ impl Wrapped {
             suspend_after_listing: None,
             stall: Mutex::new(None),
             stall_write: Mutex::new(None),
+            fail_find: AtomicBool::new(false),
+            stall_state: Mutex::new(None),
+            second_state: None,
+            state_reads: AtomicUsize::new(0),
+            finds: AtomicUsize::new(0),
         }
     }
 
@@ -77,8 +98,12 @@ impl Stall {
 impl TenantRepository for Wrapped {
     fn find<'a>(&'a self, id: &'a TenantId) -> BoxFuture<'a, Result<Option<Tenant>, TenancyError>> {
         Box::pin(async move {
+            self.finds.fetch_add(1, Ordering::SeqCst);
             let found = self.inner.find(id).await;
             wait_at(&self.stall).await;
+            if self.fail_find.load(Ordering::SeqCst) {
+                return Err(TenancyError::Database("the read failed".to_owned()));
+            }
             found
         })
     }
@@ -148,7 +173,21 @@ impl TenantRepository for Wrapped {
         &'a self,
         id: &'a TenantId,
     ) -> BoxFuture<'a, Result<Option<ProvisioningState>, TenancyError>> {
-        self.inner.provisioning_state(id)
+        Box::pin(async move {
+            let read = self.state_reads.fetch_add(1, Ordering::SeqCst) + 1;
+            let state = self.inner.provisioning_state(id).await?;
+            wait_at(&self.stall_state).await;
+            if read == 2 && matches!(self.second_state, Some(SecondState::Fails)) {
+                return Err(TenancyError::Database("the read failed".to_owned()));
+            }
+            Ok(match self.second_state {
+                Some(SecondState::Says(status)) if read == 2 => {
+                    state.map(|state| ProvisioningState { status, ..state })
+                }
+                Some(SecondState::NoRow) if read == 2 => None,
+                _ => state,
+            })
+        })
     }
 
     fn claim_provisioning<'a>(
@@ -188,20 +227,28 @@ pub(super) async fn lifecycle_over(
     repository: Arc<dyn TenantRepository>,
     provisioner: Arc<dyn Provisioner>,
 ) -> Lifecycle {
+    let provisioning = provisioning_over(repository, provisioner).await;
+    Lifecycle::new(Arc::new(provisioning), CENTRAL)
+}
+
+/// The same for the provisioning service alone, with destructive operations enabled.
+pub(super) async fn provisioning_over(
+    repository: Arc<dyn TenantRepository>,
+    provisioner: Arc<dyn Provisioner>,
+) -> Provisioning {
     let migrator = laravel::container::resolve::<TenantMigrator>()
         .await
         .unwrap();
     let registry = laravel::container::resolve::<ConnectionRegistry>()
         .await
         .unwrap();
-    let provisioning = Provisioning::new(
+    Provisioning::new(
         repository,
         provisioner,
         migrator.into(),
         registry.into(),
         true,
-    );
-    Lifecycle::new(Arc::new(provisioning), CENTRAL)
+    )
 }
 
 pub(super) async fn provisioner() -> Arc<dyn Provisioner> {
@@ -214,6 +261,8 @@ pub(super) async fn provisioner() -> Arc<dyn Provisioner> {
 /// What a chosen call of `exists` does instead of just answering.
 pub(super) enum OnExists {
     Stall(Stall),
+    /// Looks first, then waits, and answers what it saw before the wait.
+    StallAfter(Stall),
     Fail,
 }
 
@@ -224,6 +273,8 @@ pub(super) struct Probed {
     /// What the n-th `exists`, counted from 1, does.
     pub(super) on_exists: Option<(usize, OnExists)>,
     pub(super) panic_on_destroy: bool,
+    /// Stops `create` once the storage is there.
+    pub(super) after_create: Option<Stall>,
     exists_calls: AtomicUsize,
     pub(super) open_at_destroy: Mutex<Option<bool>>,
 }
@@ -234,6 +285,7 @@ impl Probed {
             inner: provisioner().await,
             on_exists: None,
             panic_on_destroy: false,
+            after_create: None,
             exists_calls: AtomicUsize::new(0),
             open_at_destroy: Mutex::new(None),
         }
@@ -246,7 +298,13 @@ impl Provisioner for Probed {
     }
 
     fn create<'a>(&'a self, tenant: &'a Tenant) -> BoxFuture<'a, Result<(), TenancyError>> {
-        self.inner.create(tenant)
+        Box::pin(async move {
+            let created = self.inner.create(tenant).await;
+            if let Some(stall) = &self.after_create {
+                stall.wait().await;
+            }
+            created
+        })
     }
 
     fn exists<'a>(&'a self, tenant: &'a Tenant) -> BoxFuture<'a, Result<bool, TenancyError>> {
@@ -259,7 +317,13 @@ impl Provisioner for Probed {
                 }
                 _ => {}
             }
-            self.inner.exists(tenant).await
+            let seen = self.inner.exists(tenant).await;
+            if let Some((nth, OnExists::StallAfter(stall))) = &self.on_exists
+                && *nth == call
+            {
+                stall.wait().await;
+            }
+            seen
         })
     }
 

@@ -7,7 +7,7 @@ use laravel::db;
 use crate::error::TenancyError;
 use crate::events::{TenantActivated, TenantDeleted, TenantSuspended, emit};
 use crate::id::TenantId;
-use crate::provision::{DropConfirmation, Provisioning, require_confirmation};
+use crate::provision::{DropConfirmation, MarkDeleted, Provisioning, require_confirmation};
 use crate::registry::ConnectionRegistry;
 use crate::status::TenantStatus;
 use crate::tenant::Tenant;
@@ -184,12 +184,12 @@ impl Lifecycle {
             return self.provisioning.destroy(&tenant, &confirm.confirm).await;
         }
         match self.provisioning.mark_deleted(id, true).await? {
-            true => {
+            MarkDeleted::Moved => {
                 emit(TenantDeleted { id: id.clone() }).await;
                 Ok(())
             }
             // Another caller deleted it after the read.
-            false => Err(TenancyError::Conflict),
+            MarkDeleted::AlreadyDeleted | MarkDeleted::NoRow => Err(TenancyError::Conflict),
         }
     }
 

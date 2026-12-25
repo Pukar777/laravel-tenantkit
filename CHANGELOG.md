@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** run `migrate` after you upgrade. A new central migration adds `provisioning_step`, `provisioning_token`, `provisioning_error` and `attempts` to `tenants`.
 - **Breaking:** an existing database is reused only when it carries the marker of its tenant row. A tenant of 0.1 left `failed` or `provisioning` with a database is refused until you adopt it by hand ("Provisioning" in `limits-and-operations.md`).
 - **Breaking:** `Provisioning::destroy` drops only a database whose marker matches. A database made by 0.1 has none and is refused until you mark it.
+- **Breaking:** a direct call of `Provisioning::destroy` drops a database only while the tenant's row is `deleted`. An id without a row is left alone, also when it is created while the call runs: nothing is marked, dispatched or dropped. A row that is gone although its database was proven, or that is not `deleted` right before the drop, is `TenancyError::Conflict`.
 - **Breaking:** a custom `TenantRepository` must implement `provisioning_state`, `claim_provisioning`, `record_step` and `finish_provisioning` to create, resume or destroy tenants. The default bodies return `TenancyError::Unsupported`.
 - `TenancyError` has the new variants `OrphanUnmarked` and `OrphanForeign`.
 - The reason of a failed provisioning run is stored in the tenant row, scrubbed, as well as logged.

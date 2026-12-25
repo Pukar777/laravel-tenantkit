@@ -22,7 +22,9 @@ use tokio::sync::{Barrier, Notify};
 
 use super::common::app::{provision, tenant_directory};
 use super::common::db::{CENTRAL, migrated, seed_tenant};
-use super::wrapped::{OnExists, Probed, Stall, Wrapped, lifecycle_over, provisioner};
+use super::wrapped::{
+    OnExists, Probed, Stall, Wrapped, lifecycle_over, provisioner, provisioning_over,
+};
 use super::{
     Hold, builder, count_projects, create, create_destructive, id, lifecycle,
     provision_with_project, repo, status_of,
@@ -532,15 +534,20 @@ async fn a_delete_cancelled_in_a_listener_still_closes_the_pool() {
             let lifecycle = lifecycle().await;
             let acme = id("acme");
 
-            // The delete is dropped as soon as its listener runs.
-            tokio::select! {
-                outcome = lifecycle.delete(&acme, confirmation(with_drop)) => {
-                    panic!("the delete finished: {outcome:?}")
+            // The listener never returns: a second event would hang the retry below.
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                // The delete is dropped as soon as its listener runs.
+                tokio::select! {
+                    outcome = lifecycle.delete(&acme, confirmation(with_drop)) => {
+                        panic!("the delete finished: {outcome:?}")
+                    }
+                    () = entered.notified() => {}
                 }
-                () = entered.notified() => {}
-            }
 
-            assert_closed_and_retry_drops(with_drop).await;
+                assert_closed_and_retry_drops(with_drop).await;
+            })
+            .await
+            .expect("the delete reaches its listener and the retry ends");
         })
         .await;
     }
@@ -615,4 +622,112 @@ async fn a_drop_that_stops_after_the_row_changed_still_closes_the_pool(app: Appl
         );
         assert!(!registry.contains(&id(tenant)), "{how:?}: the pool stayed");
     }
+}
+
+/// Retries the drop of a `deleted` tenant and stops it at the read of the row that follows the
+/// first proof, which has opened a pool by then: the read fails, or the call is cancelled.
+async fn retry_that_stops_at_the_row_read(tenant: &str, cancelled: bool) {
+    let registry = laravel::container::resolve::<ConnectionRegistry>()
+        .await
+        .unwrap();
+    let (looking, reading) = (Stall::default(), Stall::default());
+    let mut probed = Probed::new().await;
+    probed.on_exists = Some((1, OnExists::Stall(looking.clone())));
+    let repository = Arc::new(Wrapped::new(None));
+    let provisioning = provisioning_over(repository.clone(), Arc::new(probed)).await;
+    let record = repo().find(&id(tenant)).await.unwrap().unwrap();
+    let confirm = DropConfirmation::for_tenant(&record.id);
+    let destroy = provisioning.destroy(&record, &confirm);
+    let until_the_read = async {
+        looking.reached.notified().await;
+        *repository.stall.lock().unwrap() = Some(reading.clone());
+        looking.go.notify_one();
+        reading.reached.notified().await;
+        assert!(registry.contains(&record.id), "the proof opened no pool");
+    };
+    if cancelled {
+        tokio::select! {
+            outcome = destroy => panic!("the drop finished: {outcome:?}"),
+            () = until_the_read => {}
+        }
+        return;
+    }
+    let (outcome, ()) = tokio::join!(destroy, async {
+        until_the_read.await;
+        repository.fail_find.store(true, Ordering::SeqCst);
+        reading.go.notify_one();
+    });
+    assert!(
+        matches!(outcome, Err(TenancyError::Database(_))),
+        "{outcome:?}"
+    );
+}
+
+#[laravel::test(app = create_destructive)]
+async fn a_retried_drop_that_fails_early_still_closes_the_pool(app: Application) {
+    migrated(&app).await;
+    let registry = laravel::container::resolve::<ConnectionRegistry>()
+        .await
+        .unwrap();
+    for (tenant, cancelled) in [("failing", false), ("cancelled", true)] {
+        provision_with_project(tenant, &[]).await;
+        lifecycle()
+            .await
+            .delete(&id(tenant), keep(tenant))
+            .await
+            .unwrap();
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            retry_that_stops_at_the_row_read(tenant, cancelled),
+        )
+        .await
+        .expect("the retry reads the row");
+
+        assert!(!registry.contains(&id(tenant)), "{tenant}: the pool stayed");
+        assert!(file_of(tenant).await.is_file());
+    }
+}
+
+/// The first proof of a retried drop has opened a pool and has not returned yet.
+#[laravel::test(app = create_destructive)]
+async fn a_retry_cancelled_inside_the_first_proof_leaves_no_pool(app: Application) {
+    migrated(&app).await;
+    provision_with_project("acme", &[]).await;
+    lifecycle()
+        .await
+        .delete(&id("acme"), keep("acme"))
+        .await
+        .unwrap();
+    let registry = laravel::container::resolve::<ConnectionRegistry>()
+        .await
+        .unwrap();
+    let repository = Arc::new(Wrapped::new(None));
+    let provisioning = provisioning_over(repository.clone(), provisioner().await).await;
+    let record = repo().find(&id("acme")).await.unwrap().unwrap();
+    let confirm = DropConfirmation::for_tenant(&record.id);
+    assert!(!registry.contains(&record.id));
+
+    let opened = async {
+        while !registry.contains(&record.id) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        // In this order, so that the drop is left as soon as the pool is there.
+        tokio::select! {
+            biased;
+            () = opened => {}
+            outcome = provisioning.destroy(&record, &confirm) => {
+                panic!("the drop finished: {outcome:?}")
+            }
+        }
+    })
+    .await
+    .expect("the proof opens a pool");
+
+    let finds = repository.finds.load(Ordering::SeqCst);
+    assert_eq!(finds, 1, "the first proof had returned already");
+    assert!(!registry.contains(&record.id), "the pool stayed");
+    assert!(file_of("acme").await.is_file());
 }

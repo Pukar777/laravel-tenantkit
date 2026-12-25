@@ -11,17 +11,23 @@ use laravel::event::Event;
 use laravel::foundation::ServiceProvider;
 use laravel::testing::prelude::*;
 use tenantkit::events::{TenantDeleted, TenantSuspended};
+use tenantkit::tenancy;
 use tenantkit::util::BoxFuture;
 use tenantkit::{
-    ConnectionRegistry, CreateTenant, Provisioning, Tenancy, TenancyError, Tenant, TenantMigrator,
-    TenantRepository, TenantSeeder, TenantStatus,
+    ConnectionRegistry, CreateTenant, DropConfirmation, NewTenant, Provisioning, Tenancy,
+    TenancyError, Tenant, TenantMigrator, TenantRepository, TenantSeeder, TenantStatus,
 };
 use tokio::sync::Barrier;
 
 use super::common::app::{file_has_table, ready_but_unmigrated, tenant_directory};
-use super::common::db::{migrated, seed_tenant};
-use super::wrapped::{OnExists, Probed, Stall, Wrapped, lifecycle_over, provisioner};
-use super::{builder, create, create_destructive, id, provision_with_project, repo, status_of};
+use super::common::db::{CENTRAL, migrated, seed_tenant};
+use super::wrapped::{
+    OnExists, Probed, SecondState, Stall, Wrapped, lifecycle_over, provisioner, provisioning_over,
+};
+use super::{
+    builder, count_projects, create, create_destructive, id, provision_with_project, repo,
+    status_of,
+};
 
 /// An application that counts the suspensions and deletions it dispatched.
 fn counting() -> (Application, Arc<AtomicUsize>) {
@@ -393,4 +399,262 @@ async fn a_suspend_that_loses_the_write_leaves_the_pool_alone(app: Application) 
         registry.contains(&id("acme")),
         "the winner's pool was closed"
     );
+}
+
+/// Removes a tenant's row, as only something outside tenantkit can.
+pub(super) async fn delete_row(tenant: &str) {
+    let central = db::connection(CENTRAL).unwrap();
+    let removed = db::query!(central, "DELETE FROM tenants WHERE id = {tenant}")
+        .delete()
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+}
+
+/// What a caller of `destroy` holds for an id that has no row and never had storage.
+async fn record_without_a_row(tenant: &str) -> Tenant {
+    let new = NewTenant::new(id(tenant));
+    let record = repo().create(&new, &[]).await.unwrap();
+    delete_row(tenant).await;
+    record
+}
+
+pub(super) async fn found(tenant: &str) -> Tenant {
+    repo().find(&id(tenant)).await.unwrap().unwrap()
+}
+
+pub(super) async fn registry() -> Arc<ConnectionRegistry> {
+    laravel::container::resolve::<ConnectionRegistry>()
+        .await
+        .unwrap()
+        .into()
+}
+
+pub(super) async fn has_file(tenant: &str) -> bool {
+    let file = tenant_directory().await.join(format!("{tenant}.sqlite"));
+    file.is_file()
+}
+
+/// The id is created completely right after the first look at the storage saw nothing.
+#[laravel::test(app = create_destructive)]
+async fn destroy_without_a_row_never_drops_a_tenant_created_meanwhile(app: Application) {
+    migrated(&app).await;
+    let stale = record_without_a_row("acme").await;
+    let looked = Stall::default();
+    let mut probed = Probed::new().await;
+    probed.on_exists = Some((1, OnExists::StallAfter(looked.clone())));
+    let provisioning = provisioning_over(Arc::new(repo()), Arc::new(probed)).await;
+    let confirm = DropConfirmation::for_tenant(&stale.id);
+
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(provisioning.destroy(&stale, &confirm), async {
+            looked.reached.notified().await;
+            provision_with_project("acme", &[]).await;
+            looked.go.notify_one();
+        })
+    })
+    .await
+    .expect("the destroy and the create meet");
+
+    assert!(
+        has_file("acme").await,
+        "the database of a new tenant was dropped: {outcome:?}"
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Ready));
+    assert!(
+        registry().await.contains(&id("acme")),
+        "the pool of the new tenant was closed"
+    );
+    let created = Arc::new(found("acme").await);
+    let projects = tenancy::run(created, count_projects()).await.unwrap();
+    assert_eq!(projects.unwrap(), 1);
+}
+
+/// The status is checked on the read the drop acts on, whatever this call wrote before.
+#[laravel::test(app = create_destructive)]
+async fn destroy_never_drops_a_database_whose_row_is_not_deleted(app: Application) {
+    migrated(&app).await;
+    for (tenant, lie) in [
+        ("ready", SecondState::Says(TenantStatus::Ready)),
+        ("gone", SecondState::NoRow),
+    ] {
+        provision_with_project(tenant, &[]).await;
+        let record = found(tenant).await;
+        let repository = Wrapped {
+            second_state: Some(lie),
+            ..Wrapped::new(None)
+        };
+        let provisioning = provisioning_over(Arc::new(repository), provisioner().await).await;
+        let confirm = DropConfirmation::for_tenant(&record.id);
+
+        let outcome = provisioning.destroy(&record, &confirm).await;
+
+        assert!(has_file(tenant).await, "{lie:?}: the database was dropped");
+        assert!(
+            matches!(outcome, Err(TenancyError::Conflict)),
+            "{lie:?}: {outcome:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn destroy_of_a_row_that_disappears_is_a_conflict() {
+    let (app, events) = counting();
+    migrated(&app).await;
+    app.scope(async || {
+        provision_with_project("acme", &[]).await;
+        let record = found("acme").await;
+        // The first proof has the token in hand when the row goes.
+        let proving = Stall::default();
+        let repository = Wrapped::new(None);
+        *repository.stall_state.lock().unwrap() = Some(proving.clone());
+        let provisioning = provisioning_over(Arc::new(repository), provisioner().await).await;
+        let confirm = DropConfirmation::for_tenant(&record.id);
+
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(provisioning.destroy(&record, &confirm), async {
+                proving.reached.notified().await;
+                delete_row("acme").await;
+                proving.go.notify_one();
+            })
+        })
+        .await
+        .expect("the proof reads the row");
+
+        assert!(
+            matches!(outcome, Err(TenancyError::Conflict)),
+            "{outcome:?}"
+        );
+        assert!(has_file("acme").await, "the database was dropped");
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+        assert!(
+            registry().await.contains(&id("acme")),
+            "a guard was armed for a row that is not there"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn destroy_without_a_row_and_without_storage_is_ok() {
+    let (app, events) = counting();
+    migrated(&app).await;
+    app.scope(async || {
+        let stale = record_without_a_row("acme").await;
+        let provisioning = provisioning_over(Arc::new(repo()), provisioner().await).await;
+        let confirm = DropConfirmation::for_tenant(&stale.id);
+
+        let outcome = provisioning.destroy(&stale, &confirm).await;
+
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+        assert_eq!(status_of("acme").await, None);
+        assert!(!has_file("acme").await);
+    })
+    .await;
+}
+
+/// Another caller deletes the tenant between the entry read and this call's own write: nothing
+/// is announced a second time, and the pool this call opened is closed even when its drop fails.
+#[tokio::test]
+async fn a_drop_that_another_caller_beat_to_the_row_still_closes_the_pool() {
+    let (app, events) = counting();
+    migrated(&app).await;
+    app.scope(async || {
+        provision_with_project("acme", &[]).await;
+        let record = found("acme").await;
+        let entry = Stall::default();
+        let repository = Wrapped::new(None);
+        *repository.stall.lock().unwrap() = Some(entry.clone());
+        let mut probed = Probed::new().await;
+        probed.on_exists = Some((2, OnExists::Fail));
+        let provisioning = provisioning_over(Arc::new(repository), Arc::new(probed)).await;
+        let winner = lifecycle_over(Arc::new(repo()), provisioner().await).await;
+        let confirm = DropConfirmation::for_tenant(&record.id);
+
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(provisioning.destroy(&record, &confirm), async {
+                entry.reached.notified().await;
+                winner.delete(&record.id, keep("acme")).await.unwrap();
+                entry.go.notify_one();
+            })
+        })
+        .await
+        .expect("the other delete runs");
+
+        assert!(
+            matches!(outcome, Err(TenancyError::Provisioning(_))),
+            "{outcome:?}"
+        );
+        assert!(!registry().await.contains(&record.id), "the pool stayed");
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+        assert!(has_file("acme").await);
+    })
+    .await;
+}
+
+/// The id is created before the first look: its storage is proven, but it is not this call's.
+#[tokio::test]
+async fn destroy_without_a_row_of_a_tenant_created_before_the_look_is_a_conflict() {
+    let (app, events) = counting();
+    migrated(&app).await;
+    app.scope(async || {
+        let stale = record_without_a_row("acme").await;
+        let looking = Stall::default();
+        let mut probed = Probed::new().await;
+        probed.on_exists = Some((1, OnExists::Stall(looking.clone())));
+        let provisioning = provisioning_over(Arc::new(repo()), Arc::new(probed)).await;
+        let confirm = DropConfirmation::for_tenant(&stale.id);
+
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(provisioning.destroy(&stale, &confirm), async {
+                looking.reached.notified().await;
+                provision_with_project("acme", &[]).await;
+                looking.go.notify_one();
+            })
+        })
+        .await
+        .expect("the destroy and the create meet");
+
+        assert!(
+            matches!(outcome, Err(TenancyError::Conflict)),
+            "{outcome:?}"
+        );
+        assert_eq!(status_of("acme").await, Some(TenantStatus::Ready));
+        assert!(has_file("acme").await, "the database was dropped");
+        assert!(registry().await.contains(&stale.id), "the pool was closed");
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn destroy_of_a_row_that_vanishes_without_storage_is_ok() {
+    let (app, events) = counting();
+    migrated(&app).await;
+    app.scope(async || {
+        let new = NewTenant::new(id("acme"));
+        let record = repo().create(&new, &[]).await.unwrap();
+        let entry = Stall::default();
+        let repository = Wrapped::new(None);
+        *repository.stall.lock().unwrap() = Some(entry.clone());
+        let provisioning = provisioning_over(Arc::new(repository), provisioner().await).await;
+        let confirm = DropConfirmation::for_tenant(&record.id);
+
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(provisioning.destroy(&record, &confirm), async {
+                entry.reached.notified().await;
+                delete_row("acme").await;
+                entry.go.notify_one();
+            })
+        })
+        .await
+        .expect("the entry read happens");
+
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+        assert!(!registry().await.contains(&record.id));
+    })
+    .await;
 }

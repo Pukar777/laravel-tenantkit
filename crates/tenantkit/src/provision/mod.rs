@@ -55,7 +55,7 @@ use crate::repository::TenantRepository;
 use crate::status::TenantStatus;
 use crate::tenancy::Tenancy;
 use crate::tenant::{NewTenant, Tenant};
-use crate::util::BoxFuture;
+use crate::util::{BoxFuture, scrub};
 
 /// The length of a provisioning token.
 const TOKEN_LENGTH: usize = 40;
@@ -107,6 +107,27 @@ impl DropConfirmation {
     }
 }
 
+/// What a claim changes in a row: the status, and `attempts`, which every claim raises.
+fn claim_mark(state: Option<&ProvisioningState>) -> Option<(TenantStatus, i64)> {
+    state.map(|state| (state.status, state.attempts))
+}
+
+/// Whether the status a row changed to during a refused proof rules out keeping a pool.
+fn no_pool_may_stay(status: Option<TenantStatus>) -> bool {
+    match status {
+        // No run owns such a tenant, and the change closed its pool: the proof opened it again.
+        Some(TenantStatus::Suspended | TenantStatus::Deleted) => true,
+        // A run owns the tenant or has owned it since, or the row is gone: not this call's pool.
+        Some(
+            TenantStatus::Pending
+            | TenantStatus::Provisioning
+            | TenantStatus::Ready
+            | TenantStatus::Failed,
+        )
+        | None => false,
+    }
+}
+
 /// Fails unless `confirm` was made for `id`.
 pub(crate) fn require_confirmation(
     confirm: &DropConfirmation,
@@ -141,6 +162,17 @@ pub struct Provisioning {
     registry: Arc<ConnectionRegistry>,
     allow_destructive: bool,
     seeding: Option<Seeding>,
+}
+
+/// What [`Provisioning::mark_deleted`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkDeleted {
+    /// This call moved the row to `deleted`.
+    Moved,
+    /// The row was `deleted` before.
+    AlreadyDeleted,
+    /// There is no row.
+    NoRow,
 }
 
 /// Closes the tenant's pool when dropped: on return, on a panic and when the future is cancelled.
@@ -396,19 +428,73 @@ impl Provisioning {
     /// [`TenantDeleted`] listener runs before the drop: one that panics, or a call cancelled
     /// while it runs, leaves the database for a retry, with no pool open.
     ///
-    /// **A database that exists is dropped only when its marker proves it is this tenant's.** The
-    /// marker is read before anything changes, and again right before the drop.
+    /// **A database that exists is dropped only when its marker proves it is this tenant's and
+    /// the row is `deleted`.** The marker is read before anything changes, and again, with the
+    /// status, right before the drop.
+    ///
+    /// An id without a row has nothing to delete: nothing is marked, dispatched or dropped,
+    /// also not for a tenant created under that id while the call runs. Without storage that is
+    /// `Ok`.
     ///
     /// # Errors
     ///
     /// [`TenancyError::Provisioning`] when destructive operations are disabled or `confirm` was
     /// made for another tenant, [`TenancyError::Registry`] when the tenant's target is refused
     /// (it would reach the central database), [`TenancyError::Conflict`] when the tenant is
-    /// being provisioned or its row changed concurrently,
+    /// being provisioned (or a run claimed it while its storage was proven), its row changed
+    /// concurrently or is gone although its storage was proven, or the row is not `deleted`
+    /// right before the drop,
     /// [`TenancyError::OrphanUnmarked`] or [`TenancyError::OrphanForeign`] when the database is
     /// not proven to be this tenant's, and the marker's or the provisioner's error otherwise.
     /// Nothing is dropped when any check fails.
     pub async fn destroy(
+        &self,
+        tenant: &Tenant,
+        confirm: &DropConfirmation,
+    ) -> Result<(), TenancyError> {
+        self.check_destroy(tenant, confirm)?;
+        // A run in flight is a conflict before its storage is looked at.
+        let entry = self.refuse_provisioning(&tenant.id).await?;
+        // A retried drop: no run can own a `deleted` row, so whatever pool the proof below
+        // opens is closed however this call ends.
+        let _retried = (entry == Some(TenantStatus::Deleted)).then(|| ForgetPool {
+            registry: &self.registry,
+            id: &tenant.id,
+        });
+        // A refusal leaves the row as it is.
+        let proven = self.owned_storage(tenant, None).await?;
+        // The row goes to `deleted` before the storage: from here on identification answers
+        // 404, never a 500 on storage that is gone. The open pool stays for the second proof.
+        let marked = match entry {
+            Some(_) => self.mark_deleted(&tenant.id, false).await?,
+            // A row created under this id since is not this call's to delete.
+            None => MarkDeleted::NoRow,
+        };
+        if marked == MarkDeleted::NoRow {
+            // Only a row proves storage: with storage proven, the row came or went meanwhile.
+            return match proven {
+                true => Err(TenancyError::Conflict),
+                false => Ok(()),
+            };
+        }
+        // Armed only now, with no `.await` since the return: a refused drop must not close the
+        // pool of a provisioning run that owns the tenant. From here, however this ends (a
+        // panicking listener or a cancelled future included), no pool is left behind. That also
+        // covers one a racing request registered during the drop: it would be reused for a
+        // re-provisioned tenant, whose target fingerprint is the same.
+        let _pool = ForgetPool {
+            registry: &self.registry,
+            id: &tenant.id,
+        };
+        if marked == MarkDeleted::Moved {
+            let id = tenant.id.clone();
+            emit(TenantDeleted { id }).await;
+        }
+        self.drop_owned(tenant, confirm).await
+    }
+
+    /// The refusals of [`destroy`](Self::destroy) that look at neither the row nor the storage.
+    fn check_destroy(
         &self,
         tenant: &Tenant,
         confirm: &DropConfirmation,
@@ -420,51 +506,74 @@ impl Provisioning {
         }
         require_confirmation(confirm, &tenant.id)?;
         // Never drop what the tenant's target does not own (for example the central database).
-        self.registry.check_target(tenant)?;
-        // A run in flight is a conflict before its storage is looked at.
-        self.refuse_provisioning(&tenant.id).await?;
-        // A refusal leaves the row as it is.
-        self.owned_storage(tenant).await?;
-        // The row goes to `deleted` before the storage: from here on identification answers
-        // 404, never a 500 on storage that is gone. The open pool stays for the second proof.
-        let moved = self.mark_deleted(&tenant.id, false).await?;
-        // Armed only now, with no `.await` since the return: a refused drop must not close the
-        // pool of a provisioning run that owns the tenant. From here, however this ends (a
-        // panicking listener or a cancelled future included), no pool is left behind. That also
-        // covers one a racing request registered during the drop: it would be reused for a
-        // re-provisioned tenant, whose target fingerprint is the same.
-        let _pool = ForgetPool {
-            registry: &self.registry,
-            id: &tenant.id,
-        };
-        if moved {
-            let id = tenant.id.clone();
-            emit(TenantDeleted { id }).await;
-        }
-        self.drop_owned(tenant, confirm).await
+        self.registry.check_target(tenant)
     }
 
-    async fn refuse_provisioning(&self, id: &TenantId) -> Result<(), TenancyError> {
-        match self.repo.find(id).await? {
-            Some(found) if found.status == TenantStatus::Provisioning => {
-                Err(TenancyError::Conflict)
-            }
-            _ => Ok(()),
+    /// The status in the tenant's row, `None` without one. A tenant being provisioned is
+    /// [`TenancyError::Conflict`].
+    async fn refuse_provisioning(
+        &self,
+        id: &TenantId,
+    ) -> Result<Option<TenantStatus>, TenancyError> {
+        match self.repo.find(id).await?.map(|found| found.status) {
+            Some(TenantStatus::Provisioning) => Err(TenancyError::Conflict),
+            status => Ok(status),
         }
     }
 
     /// Whether the tenant has storage, after proving that the storage is this tenant record's.
-    async fn owned_storage(&self, tenant: &Tenant) -> Result<bool, TenancyError> {
+    /// With `only`, the row the token is read from must also be in that status. A tenant a
+    /// provisioning run owns, or has claimed during the proof, is [`TenancyError::Conflict`],
+    /// and its pool is left alone.
+    async fn owned_storage(
+        &self,
+        tenant: &Tenant,
+        only: Option<TenantStatus>,
+    ) -> Result<bool, TenancyError> {
         if !self.provisioner.exists(tenant).await? {
             return Ok(false);
         }
         let state = self.repo.provisioning_state(&tenant.id).await?;
-        let token = state.and_then(|state| state.token);
-        let proven = marker::prove(&self.registry, tenant, token.as_deref(), false).await;
-        if proven.is_err() {
-            self.registry.forget(&tenant.id);
+        let status = state.as_ref().map(|state| state.status);
+        // The pool of a tenant in `provisioning` belongs to the run: not even a proof uses it.
+        if status == Some(TenantStatus::Provisioning)
+            || only.is_some_and(|wanted| status != Some(wanted))
+        {
+            return Err(TenancyError::Conflict);
         }
-        proven.map(|()| true)
+        let before = claim_mark(state.as_ref());
+        let token = state.and_then(|state| state.token);
+        match marker::prove(&self.registry, tenant, token.as_deref(), false).await {
+            Ok(()) => Ok(true),
+            Err(refusal) => Err(self.close_refused(&tenant.id, before, refusal).await),
+        }
+    }
+
+    /// Closes the pool of a refused proof and returns the refusal. A row that is not as it was
+    /// `before` the proof makes this a [`TenancyError::Conflict`], and its new status says
+    /// whether the pool closes too ([`no_pool_may_stay`]). A row that cannot be read closes it.
+    async fn close_refused(
+        &self,
+        id: &TenantId,
+        before: Option<(TenantStatus, i64)>,
+        refusal: TenancyError,
+    ) -> TenancyError {
+        match self.repo.provisioning_state(id).await {
+            Ok(now) if claim_mark(now.as_ref()) != before => {
+                if no_pool_may_stay(now.map(|now| now.status)) {
+                    self.registry.forget(id);
+                }
+                return TenancyError::Conflict;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                tenant = %id,
+                error = %scrub(&error.to_string()),
+                "could not read the tenant again after a refused proof"
+            ),
+        }
+        self.registry.forget(id);
+        refusal
     }
 
     /// Drops the storage if there is one and it is still proven to be this tenant's.
@@ -474,7 +583,10 @@ impl Provisioning {
         confirm: &DropConfirmation,
     ) -> Result<(), TenancyError> {
         // Proven again: this is the read the drop acts on. It uses the pool the first read used.
-        let present = self.owned_storage(tenant).await?;
+        // Only a `deleted` row allows a drop, and that status is final, so it still holds when
+        // the storage goes.
+        let deleted = Some(TenantStatus::Deleted);
+        let present = self.owned_storage(tenant, deleted).await?;
         // The pool goes before the drop: nothing may keep serving a database that disappears.
         self.registry.forget(&tenant.id);
         if !present {
@@ -483,24 +595,24 @@ impl Provisioning {
         self.provisioner.destroy(tenant, confirm).await
     }
 
-    /// Moves the tenant's row to [`TenantStatus::Deleted`] and returns whether this call moved
-    /// it; only then does the caller dispatch [`TenantDeleted`]. With `forget` the pool of a
-    /// moved row is closed here, **before** the event, so a listener cannot keep it open;
+    /// Moves the tenant's row to [`TenantStatus::Deleted`] and says what it found; only for
+    /// [`MarkDeleted::Moved`] does the caller dispatch [`TenantDeleted`]. With `forget` the pool
+    /// of a moved row is closed here, **before** the event, so a listener cannot keep it open;
     /// without it the caller must close it however it ends (a drop first proves the storage once
     /// more on the open one). A write that failed closes the pool either way, one that lost a
     /// race never does: the pool may be the winner's. A row that is already deleted (a retried
-    /// destroy) or missing (storage without a row) is left as it is. A tenant being provisioned
-    /// right now is [`TenancyError::Conflict`], as is a row that changed under us.
+    /// destroy) or missing is left as it is. A tenant being provisioned right now is
+    /// [`TenancyError::Conflict`], as is a row that changed under us.
     pub(crate) async fn mark_deleted(
         &self,
         id: &TenantId,
         forget: bool,
-    ) -> Result<bool, TenancyError> {
+    ) -> Result<MarkDeleted, TenancyError> {
         let Some(current) = self.repo.find(id).await? else {
-            return Ok(false);
+            return Ok(MarkDeleted::NoRow);
         };
         match current.status {
-            TenantStatus::Deleted => Ok(false),
+            TenantStatus::Deleted => Ok(MarkDeleted::AlreadyDeleted),
             status if status.can_transition_to(TenantStatus::Deleted) => {
                 let written = self
                     .repo
@@ -510,7 +622,7 @@ impl Provisioning {
                 if !written? {
                     return Err(TenancyError::Conflict);
                 }
-                Ok(true)
+                Ok(MarkDeleted::Moved)
             }
             _ => Err(TenancyError::Conflict),
         }

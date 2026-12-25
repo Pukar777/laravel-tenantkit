@@ -214,17 +214,17 @@ The check is made when work **starts**.
 
 ### Deleting
 
-- The row stays as a tombstone. **A deleted id is never used again**: `create` refuses it and `resume` does not continue it.
+- The row stays as a tombstone. **A deleted id is never used again**: `create` refuses it and `resume` does not continue it. Never delete a row of `tenants` by hand: tenantkit relies on a row staying with its id.
 - Its domains stay assigned to it: they answer 404, and no other tenant can take them.
 - Without `--drop-database` the database is kept, and you can drop it later with `tenants:delete <id> --confirm=<id> --drop-database`.
 - **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, the drop is refused and the row and the database stay as they are. Deleting without the drop is still possible.
-- The row becomes `deleted` **before** the database goes, so identification answers 404 and never a 500 on storage that is gone. If the drop then fails, the tenant stays `deleted` with its data: run the same command again.
+- The row becomes `deleted` **before** the database goes, so identification answers 404 and never a 500 on storage that is gone. If the drop then fails, the tenant stays `deleted` with its data: run the same command again. Two drops of the same tenant at once can end with a connection error for one of them although the database is gone: run it again.
 - `TenantDeleted` listeners run after the row is written and **before** the database is dropped. A slow listener delays the drop. One that panics stops it: the tenant stays `deleted` with its database, and running the delete again with `--drop-database` works. The tenant's pool is closed in both cases.
 - On PostgreSQL the drop ends the database's sessions (`DROP DATABASE ... WITH (FORCE)`). The server can refuse it (prepared transactions, a logical replication slot, a role that may not end a session): the tenant is then `deleted` with its database. SQLite can end nothing: a connection that is still open keeps reading the removed file.
 - A drop inside a transaction on the central connection is refused: a rollback would bring the row back without its database. On SQLite do not call `Lifecycle` inside a central transaction of your own at all (see the queue above).
 - Enable the drop for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that drops, never in a committed env file, a test setup or a script. The confirmation and the variable guard against a slip; they do not authenticate anybody.
 - Rare leftovers, to check by hand: a run that was taken over and is still alive can create an empty, unmarked database after the drop; a SQLite drop that failed half way can leave `<id>.sqlite-wal` or `-shm`, which a retry does not remove; a `tenants:migrate` that is running while its tenant is deleted fails.
-- `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant.
+- `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant. It drops a database only while the tenant's row is `deleted`. For an id without a row it marks, announces and drops nothing, also when the id is created while the call runs; with no database either, it returns `Ok`.
 
 ## Migrations
 
