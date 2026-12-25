@@ -51,3 +51,13 @@ The domain gate (M2-09), the tenant cache store for apps (M4), commits.
 2. **Optional: deleted-tenant probing.** In `ResolverChain::find`, drop untrusted matches whose status is `Deleted` before `agree()`, so that a deleted tenant looks unknown everywhere.
 3. **Optional wording.** When `require_service::<Identification>` fails in a gated app, the error shows up as `MiddlewareServiceUnavailable`, and that text names `TENANCY_CENTRAL_DOMAINS` as the usual cause. Make the text accurate for an invalid resolver name.
 4. **`tenant_only`** must come after `identify_tenant` on gated routes (M2-07 decision 2).
+
+## Added 2026-12-25 (from the M2-06 review)
+Items 1 to 3 are a small fix to `provision/mod.rs` that is independent of the cache. Do it first, as its own reviewed commit. The reviewer's probes for them were in `target/m2-06/review/reviewer-tests/round3-probe.rs.txt` (git-ignored, may be gone).
+1. **`Provisioning::destroy` on an id without a row can drop a tenant created meanwhile (required, data loss).** A direct call with destructive operations allowed, for an id that has no `tenants` row, drops the database if the same id is created before the second marker proof. `Lifecycle::delete` and `tenants:delete` are not affected: they refuse a missing row first. Refuse when `mark_deleted` found no row, or read the row again just before the drop.
+   - Test: `destroy_without_a_row_never_drops_a_tenant_created_meanwhile`.
+2. **A retried drop can leave a `deleted` tenant's pool open (required, low).** If the row is already `deleted`, the first proof opens a pool; when the row read in `mark_deleted` then fails or is cancelled, no guard exists yet. Create the guard before the first proof when the row is `deleted` on entry.
+   - Test: `a_retried_drop_that_fails_early_still_closes_the_pool`.
+3. **Optional:** a drop refused by the first proof closes the pool of a tenant that stays `ready`, so its requests in flight can fail once. Also give `a_delete_cancelled_in_a_listener_still_closes_the_pool` a timeout, so that a regression fails instead of hanging CI.
+4. **The hook for the cache is `after_write` in `lifecycle.rs`.** It runs after every attempted status write, also after an error and a lost race. Status writes go only through `TenantRepository::transition`. Invalidate there or in a repository decorator, after the commit; do not rely on events.
+5. **`run_active` must keep reading the row uncached,** from the writer. A cache delete that fails after a suspend leaves the tenant open until the TTL ends: treat it as an error the operator sees.
