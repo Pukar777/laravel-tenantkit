@@ -73,6 +73,10 @@ name = "provider"
 required-features = ["sqlite"]
 
 [[test]]
+name = "lifecycle"
+required-features = ["sqlite"]
+
+[[test]]
 name = "commands"
 required-features = ["sqlite"]
 

@@ -1,5 +1,6 @@
 //! The console commands `tenants:create`, `tenants:provision`, `tenants:list`,
-//! `tenants:migrate` and `tenants:install-skill`.
+//! `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and
+//! `tenants:install-skill`.
 //!
 //! The provider registers them. None prints a connection URL or a password: the only texts they
 //! print are tenant ids, domains, statuses and the (scrubbed) text of a [`TenancyError`];
@@ -7,6 +8,7 @@
 
 mod create;
 mod install_skill;
+mod lifecycle;
 mod list;
 mod migrate;
 mod provision;
@@ -15,6 +17,7 @@ use laravel::console::Console;
 
 pub use create::CreateTenantCommand;
 pub use install_skill::InstallSkillCommand;
+pub use lifecycle::{ActivateTenantCommand, DeleteTenantCommand, SuspendTenantCommand};
 pub use list::ListTenantsCommand;
 pub use migrate::MigrateTenantsCommand;
 pub use provision::ProvisionTenantCommand;
@@ -49,6 +52,14 @@ pub(crate) fn fail(console: &mut Console, error: TenancyError) -> laravel::Resul
         }
         TenancyError::TenantUnavailable { status } => {
             console.error(format!("the tenant is `{status}`, not ready"));
+            Ok(FAILED)
+        }
+        TenancyError::TenantSuspended => {
+            console.error("the tenant is `suspended`, not ready");
+            Ok(FAILED)
+        }
+        TenancyError::InvalidTransition { from, to } => {
+            console.error(format!("the tenant is `{from}`; it cannot become `{to}`"));
             Ok(FAILED)
         }
         other => Err(other.into()),

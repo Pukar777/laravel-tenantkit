@@ -115,7 +115,14 @@ async fn fail_then_resume(case_number: usize, point: Point, mode: Mode) {
 
     let retry = probed(&harness, &Probe::counting());
     let outcome = match expected {
-        TenantStatus::Provisioning => retry.take_over(&id(&tenant_id)).await,
+        TenantStatus::Provisioning => {
+            retry
+                .take_over(
+                    &id(&tenant_id),
+                    state_of(&harness, &tenant_id).await.attempts,
+                )
+                .await
+        }
         _ => retry.resume(&id(&tenant_id)).await,
     };
     let resumed = outcome.unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -181,7 +188,10 @@ async fn resume_refuses_a_provisioning_tenant(app: Application) {
     assert_eq!(probe.calls(), Vec::<String>::new());
     assert_eq!(state_of(&harness, "acme").await, left);
 
-    let taken = provisioning.take_over(&id("acme")).await.unwrap();
+    let taken = provisioning
+        .take_over(&id("acme"), state_of(&harness, "acme").await.attempts)
+        .await
+        .unwrap();
 
     assert_eq!(taken.status, TenantStatus::Ready);
     assert_ready_without_orphans(&harness, "acme", "taken over").await;
@@ -354,7 +364,10 @@ async fn m1_central_schema_upgrades_in_place(app: Application) {
     assert_eq!(central_count("SELECT COUNT(*) FROM migrations").await, 3);
     let provisioning = harness.provisioning(tenant_migrations(), false);
     provisioning.resume(&id("broken")).await.unwrap();
-    provisioning.take_over(&id("stuck")).await.unwrap();
+    provisioning
+        .take_over(&id("stuck"), state_of(&harness, "stuck").await.attempts)
+        .await
+        .unwrap();
     // Both are ready, each with the marker of its own row.
     for name in ["broken", "stuck"] {
         assert_eq!(status_of(&harness, name).await, Some(TenantStatus::Ready));
@@ -467,7 +480,10 @@ async fn a_superseded_run_ends_in_conflict_and_changes_nothing(app: Application)
 
     let take_over = async {
         gate.reached.notified().await;
-        let ready = new.take_over(&id("acme")).await.unwrap();
+        let ready = new
+            .take_over(&id("acme"), state_of(&harness, "acme").await.attempts)
+            .await
+            .unwrap();
         gate.release.notify_one();
         ready
     };
@@ -499,4 +515,40 @@ impl TenantSeeder for Gate {
             Ok(())
         })
     }
+}
+
+/// A take-over names the attempts it saw: a run claimed since then is not superseded.
+#[laravel::test(app = create)]
+async fn take_over_refuses_when_attempts_changed_since_the_read(app: Application) {
+    migrated(&app).await;
+    let harness = Harness::new(4);
+    let provisioning = harness.provisioning(tenant_migrations(), false);
+    seed_tenant("acme", TenantStatus::Pending, &[]).await;
+    let seen = state_of(&harness, "acme").await;
+    // Another run claims the tenant after the read.
+    harness
+        .repo()
+        .claim_provisioning(&id("acme"), &seen, "token-of-the-other-run")
+        .await
+        .unwrap()
+        .expect("claimed");
+    let claimed = state_of(&harness, "acme").await;
+
+    let refused = provisioning.take_over(&id("acme"), seen.attempts).await;
+
+    assert!(
+        matches!(refused, Err(TenancyError::Conflict)),
+        "{refused:?}"
+    );
+    assert_eq!(state_of(&harness, "acme").await, claimed);
+    assert!(!harness.path("acme").exists(), "something was created");
+
+    let taken = provisioning
+        .take_over(&id("acme"), claimed.attempts)
+        .await
+        .unwrap();
+    assert_eq!(taken.status, TenantStatus::Ready);
+    // An old number is refused on a tenant that is ready by now, too.
+    let late = provisioning.take_over(&id("acme"), claimed.attempts).await;
+    assert!(matches!(late, Err(TenancyError::Conflict)), "{late:?}");
 }

@@ -74,6 +74,12 @@ pub struct TenancyConfig {
     #[env("TENANCY_ALLOW_DESTRUCTIVE", default = false)]
     pub allow_destructive: bool,
 
+    /// The HTTP status a suspended tenant is answered with: 403 or 503. Env
+    /// `TENANCY_SUSPENDED_STATUS`. Default 403. Any other value stops boot
+    /// ([`BootCheckError::SuspendedStatusInvalid`](crate::BootCheckError::SuspendedStatusInvalid)).
+    #[env("TENANCY_SUSPENDED_STATUS", default = 403)]
+    pub suspended_status: u16,
+
     /// Whether the provider installs the identification middleware itself. Env
     /// `TENANCY_INSTALL_MIDDLEWARE`. Default `true`.
     #[env("TENANCY_INSTALL_MIDDLEWARE", default = true)]
@@ -207,6 +213,7 @@ mod tests {
         assert_eq!(config.expected_active_tenants, None);
         assert_eq!(config.sqlite_directory, "tenants");
         assert!(!config.allow_destructive);
+        assert_eq!(config.suspended_status, 403);
         assert!(config.install_middleware);
         assert!(!config.allow_unauthorized_untrusted_resolvers_in_dev);
     }

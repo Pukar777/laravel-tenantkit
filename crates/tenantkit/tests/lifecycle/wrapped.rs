@@ -1,0 +1,280 @@
+//! A repository double for the races and the lost answers, and a lifecycle built over it.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tenantkit::util::BoxFuture;
+use tenantkit::{
+    ConnectionRegistry, DomainName, DropConfirmation, Lifecycle, NewTenant, Provisioner,
+    Provisioning, ProvisioningState, ProvisioningStep, SqlTenantRepository, TenancyError, Tenant,
+    TenantId, TenantMigrator, TenantRepository, TenantStatus,
+};
+use tokio::sync::{Barrier, Notify};
+
+use super::common::db::CENTRAL;
+use super::repo;
+
+/// The central repository, which can stop two status writers until both have read, or lose the
+/// answer of a status write it made.
+pub(super) struct Wrapped {
+    pub(super) inner: SqlTenantRepository,
+    /// Two writers of a status, or claimers, wait here until both have read.
+    pub(super) both_read: Option<Arc<Barrier>>,
+    /// A status write is made and then answered with an error.
+    pub(super) lose_the_answer: AtomicBool,
+    /// A status write is not made and answers that the row had changed.
+    pub(super) lose_the_race: AtomicBool,
+    /// The tenant that is suspended right after `all` has listed it.
+    pub(super) suspend_after_listing: Option<TenantId>,
+    /// Stops the first `find` once it has read, until the test lets it go on.
+    pub(super) stall: Mutex<Option<Stall>>,
+    /// Stops the first status write before it is made, until the test lets it go on.
+    pub(super) stall_write: Mutex<Option<Stall>>,
+}
+
+/// A place where a call waits: `reached` is notified when it gets there; `go` lets it go on.
+#[derive(Clone, Default)]
+pub(super) struct Stall {
+    pub(super) reached: Arc<Notify>,
+    pub(super) go: Arc<Notify>,
+}
+
+impl Wrapped {
+    pub(super) fn new(both_read: Option<Arc<Barrier>>) -> Self {
+        Self {
+            inner: repo(),
+            both_read,
+            lose_the_answer: AtomicBool::new(false),
+            lose_the_race: AtomicBool::new(false),
+            suspend_after_listing: None,
+            stall: Mutex::new(None),
+            stall_write: Mutex::new(None),
+        }
+    }
+
+    async fn meet(&self) {
+        if let Some(barrier) = &self.both_read {
+            barrier.wait().await;
+        }
+    }
+}
+
+/// Stops here, once, when `place` holds a stall.
+async fn wait_at(place: &Mutex<Option<Stall>>) {
+    let stall = place.lock().unwrap().take();
+    if let Some(stall) = stall {
+        stall.wait().await;
+    }
+}
+
+impl Stall {
+    async fn wait(&self) {
+        self.reached.notify_one();
+        self.go.notified().await;
+    }
+}
+
+impl TenantRepository for Wrapped {
+    fn find<'a>(&'a self, id: &'a TenantId) -> BoxFuture<'a, Result<Option<Tenant>, TenancyError>> {
+        Box::pin(async move {
+            let found = self.inner.find(id).await;
+            wait_at(&self.stall).await;
+            found
+        })
+    }
+
+    fn find_by_domain<'a>(
+        &'a self,
+        domain: &'a DomainName,
+    ) -> BoxFuture<'a, Result<Option<Tenant>, TenancyError>> {
+        self.inner.find_by_domain(domain)
+    }
+
+    fn all(&self) -> BoxFuture<'_, Result<Vec<Tenant>, TenancyError>> {
+        Box::pin(async move {
+            let listed = self.inner.all().await?;
+            if let Some(id) = &self.suspend_after_listing {
+                let (from, to) = (TenantStatus::Ready, TenantStatus::Suspended);
+                assert!(self.inner.transition(id, from, to).await?);
+            }
+            Ok(listed)
+        })
+    }
+
+    fn domains_of<'a>(
+        &'a self,
+        id: &'a TenantId,
+    ) -> BoxFuture<'a, Result<Vec<DomainName>, TenancyError>> {
+        self.inner.domains_of(id)
+    }
+
+    fn create<'a>(
+        &'a self,
+        tenant: &'a NewTenant,
+        domains: &'a [DomainName],
+    ) -> BoxFuture<'a, Result<Tenant, TenancyError>> {
+        self.inner.create(tenant, domains)
+    }
+
+    fn add_domain<'a>(
+        &'a self,
+        id: &'a TenantId,
+        domain: &'a DomainName,
+    ) -> BoxFuture<'a, Result<(), TenancyError>> {
+        self.inner.add_domain(id, domain)
+    }
+
+    fn transition<'a>(
+        &'a self,
+        id: &'a TenantId,
+        from: TenantStatus,
+        to: TenantStatus,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        Box::pin(async move {
+            self.meet().await;
+            wait_at(&self.stall_write).await;
+            if self.lose_the_race.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            let changed = self.inner.transition(id, from, to).await?;
+            if self.lose_the_answer.load(Ordering::SeqCst) {
+                return Err(TenancyError::Database("the connection was lost".to_owned()));
+            }
+            Ok(changed)
+        })
+    }
+
+    fn provisioning_state<'a>(
+        &'a self,
+        id: &'a TenantId,
+    ) -> BoxFuture<'a, Result<Option<ProvisioningState>, TenancyError>> {
+        self.inner.provisioning_state(id)
+    }
+
+    fn claim_provisioning<'a>(
+        &'a self,
+        id: &'a TenantId,
+        seen: &'a ProvisioningState,
+        new_token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ProvisioningState>, TenancyError>> {
+        Box::pin(async move {
+            self.meet().await;
+            self.inner.claim_provisioning(id, seen, new_token).await
+        })
+    }
+
+    fn record_step<'a>(
+        &'a self,
+        id: &'a TenantId,
+        claim: &'a ProvisioningState,
+        step: ProvisioningStep,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        self.inner.record_step(id, claim, step)
+    }
+
+    fn finish_provisioning<'a>(
+        &'a self,
+        id: &'a TenantId,
+        claim: &'a ProvisioningState,
+        outcome: Result<(), &'a str>,
+    ) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        self.inner.finish_provisioning(id, claim, outcome)
+    }
+}
+
+/// A lifecycle over the application's own services, with `repository` and `provisioner` in
+/// their place.
+pub(super) async fn lifecycle_over(
+    repository: Arc<dyn TenantRepository>,
+    provisioner: Arc<dyn Provisioner>,
+) -> Lifecycle {
+    let migrator = laravel::container::resolve::<TenantMigrator>()
+        .await
+        .unwrap();
+    let registry = laravel::container::resolve::<ConnectionRegistry>()
+        .await
+        .unwrap();
+    let provisioning = Provisioning::new(
+        repository,
+        provisioner,
+        migrator.into(),
+        registry.into(),
+        true,
+    );
+    Lifecycle::new(Arc::new(provisioning), CENTRAL)
+}
+
+pub(super) async fn provisioner() -> Arc<dyn Provisioner> {
+    laravel::container::resolve::<dyn Provisioner>()
+        .await
+        .unwrap()
+        .into()
+}
+
+/// What a chosen call of `exists` does instead of just answering.
+pub(super) enum OnExists {
+    Stall(Stall),
+    Fail,
+}
+
+/// The application's provisioner, watched: a chosen `exists` can wait or fail, `destroy` can
+/// panic, and it is noted whether the tenant had a pool when `destroy` was called.
+pub(super) struct Probed {
+    inner: Arc<dyn Provisioner>,
+    /// What the n-th `exists`, counted from 1, does.
+    pub(super) on_exists: Option<(usize, OnExists)>,
+    pub(super) panic_on_destroy: bool,
+    exists_calls: AtomicUsize,
+    pub(super) open_at_destroy: Mutex<Option<bool>>,
+}
+
+impl Probed {
+    pub(super) async fn new() -> Self {
+        Self {
+            inner: provisioner().await,
+            on_exists: None,
+            panic_on_destroy: false,
+            exists_calls: AtomicUsize::new(0),
+            open_at_destroy: Mutex::new(None),
+        }
+    }
+}
+
+impl Provisioner for Probed {
+    fn driver(&self) -> laravel::db::Driver {
+        self.inner.driver()
+    }
+
+    fn create<'a>(&'a self, tenant: &'a Tenant) -> BoxFuture<'a, Result<(), TenancyError>> {
+        self.inner.create(tenant)
+    }
+
+    fn exists<'a>(&'a self, tenant: &'a Tenant) -> BoxFuture<'a, Result<bool, TenancyError>> {
+        Box::pin(async move {
+            let call = self.exists_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            match &self.on_exists {
+                Some((nth, OnExists::Stall(stall))) if *nth == call => stall.wait().await,
+                Some((nth, OnExists::Fail)) if *nth == call => {
+                    return Err(TenancyError::Provisioning("injected failure".to_owned()));
+                }
+                _ => {}
+            }
+            self.inner.exists(tenant).await
+        })
+    }
+
+    fn destroy<'a>(
+        &'a self,
+        tenant: &'a Tenant,
+        confirm: &'a DropConfirmation,
+    ) -> BoxFuture<'a, Result<(), TenancyError>> {
+        Box::pin(async move {
+            let registry = laravel::container::resolve::<ConnectionRegistry>()
+                .await
+                .unwrap();
+            *self.open_at_destroy.lock().unwrap() = Some(registry.contains(&tenant.id));
+            assert!(!self.panic_on_destroy, "the drop panics");
+            self.inner.destroy(tenant, confirm).await
+        })
+    }
+}

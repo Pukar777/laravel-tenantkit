@@ -15,7 +15,7 @@ It does **not** isolate anything else yet:
 | Not isolated | What this means for you |
 |---|---|
 | Cache | A cache key is shared by all tenants. Prefix keys with the tenant id yourself, or do not cache tenant data. |
-| Queues and jobs | A job does not carry its tenant. A job handler runs in no tenant scope unless it enters one with `tenancy::run`. Put the tenant id in the job data and enter the scope yourself. |
+| Queues and jobs | A job does not carry its tenant. A job handler runs in no tenant scope unless it enters one. Store a `TenantRef` in the job data and enter with `tenancy::run_active`, which refuses a tenant that is not `ready` (see "Suspending and deleting"). |
 | File storage | Tenants share one storage disk and one directory tree. |
 | Mail, notifications, broadcasting | tenantkit adds no tenant context to them. |
 | Sessions | The default `SESSION_DRIVER` is `cookie`. The boot check pins the central connection only for the `database` driver. tenantkit does not tie a session to a tenant. A session cookie whose `Domain` covers several subdomains (`SESSION_DOMAIN=.app.test`) is sent to every tenant under it and is shared across tenants. Leave `SESSION_DOMAIN` unset so the cookie is host-only (the framework default), and do not share a cookie between tenant hosts. |
@@ -37,7 +37,8 @@ It does **not** isolate anything else yet:
 - By default a tenant is identified by the **host of the request**, and nothing else. A header or a path selects a tenant only when you add that resolver **and** an authorizer (see "Header and path claims"). No token selects a tenant.
 - Two host strategies: one label under a central domain (`acme.app.test` is the tenant `acme`), and a registered custom domain. See the table in the quickstart.
 - An unknown host, an unparsable host, a host under a central domain with no matching tenant, and a `deleted` tenant are all **404** and look the same.
-- A tenant that is `pending`, `provisioning`, `failed` or `suspended` is **503**. Only `ready` is served.
+- A `suspended` tenant is **403**, or **503** with `TENANCY_SUSPENDED_STATUS=503`.
+- A tenant that is `pending`, `provisioning` or `failed` is **503**. Only `ready` is served.
 - A request that names its host ambiguously is **400** (`AmbiguousTenant`), before any lookup. See "Behind a proxy".
 - A central host runs your central application: `tenancy::is_central()` is true, `tenancy::current()` is an error.
 - A handler that needs a tenant and is reached on a central host gets `NoTenant`, which is a **500**. This is deliberate. It is a bug in the application (a tenant-only route served on a central host), not a user error, and a 404 would hide it. tenantkit never falls back to a default tenant or to the central database.
@@ -52,7 +53,7 @@ The setup is in `configuration.md`, "Header and path identification". Know these
 - **A gated route that forgets `identify_tenant` runs with no tenant**, on the central database. tenantkit cannot detect it. There is no `tenant_only` route middleware yet, so start every tenant handler with `tenancy::current()?` and test each route with a claim for another tenant.
 - **Put authentication before `identify_tenant`.** It loads the user from the central database before the tenant's scope is entered. Without a session and without a request guard, `request.user()` in the authorizer is a 500.
 - **Tenant ids can be probed.** A signed-in user who is not a member gets 403 for a tenant that exists and 404 for an id that does not (or for a deleted tenant). With no authentication in front, a guest learns the same from 401 and 404. On a tenant's host, naming another tenant in the header or path is a 400 when that tenant exists (deleted ones too) and is ignored when it does not, which shows the same thing. If ids are secret, do not use guessable ones.
-- A non-member of a suspended tenant gets 403; only a member learns that it is not ready (503).
+- A non-member of a suspended tenant gets the same 403 as for a ready one; only a member gets the suspended answer (403 "access refused", or 503).
 - **Read the tenant from `tenancy::current()`, never from the `{tenant}` route parameter.** The two can differ: the path resolver does not percent-decode, and a segment that names no tenant leaves the host or the header to decide.
 - The path resolver reads the **first segment of every identified request**. A tenant whose id equals one of your top-level route names (`api`, `projects`) claims those paths: on another tenant's host they become a 400. Do not give tenants such ids.
 - Two `X-Tenant` lines are a 400, even with the same value. A header or path that names another tenant than the host is a 400 before anyone is asked.
@@ -103,7 +104,7 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 
 ### Production settings
 
-- Set `APP_DEBUG=false` in production. With debug on, the framework's 503 page for a suspended tenant shows the request host (checked: the host appears in the page body).
+- Set `APP_DEBUG=false` in production. With debug on, the framework's 503 page for a tenant that is not `ready` shows the request host (checked: the host appears in the page body).
 - `TENANCY_CENTRAL_DOMAINS` must list every host that serves your own application.
 
 ## Provisioning
@@ -151,7 +152,7 @@ An existing database is used only when its marker matches the row. An unmarked d
    ```
 4. Run `tenants:provision <id>` again.
 
-A `ready` tenant of 0.1 needs none of this to keep working: its database is opened as before, and `resume` leaves it alone. Only `destroy` refuses it until it is marked. Its row has no token, so first give it one on the central database (`UPDATE tenants SET provisioning_token = '<40 random characters>' WHERE id = 'acme' AND provisioning_token IS NULL;`), then do step 3. A test runs these steps on SQLite, both for a `failed` tenant and for a `ready` one. They were not run on PostgreSQL.
+A `ready` tenant of 0.1 needs none of this to keep working: its database is opened as before, and `resume` leaves it alone. Only a drop (`tenants:delete --drop-database`, `destroy`) refuses it until it is marked. Its row has no token, so first give it one on the central database (`UPDATE tenants SET provisioning_token = '<40 random characters>' WHERE id = 'acme' AND provisioning_token IS NULL;`), then do step 3. A test runs these steps on SQLite, both for a `failed` tenant and for a `ready` one. They were not run on PostgreSQL.
 
 ### Seeding
 
@@ -159,7 +160,7 @@ Implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider
 
 ### Events
 
-`tenantkit::events` has `TenantCreated`, `DomainAdded`, `TenantProvisioned` and `TenantProvisioningFailed` (and `TenantSuspended`, `TenantActivated`, `TenantDeleted`, `DomainRemoved`, which nothing dispatches yet). Listen with the framework's event system.
+`tenantkit::events` has `TenantCreated`, `DomainAdded`, `TenantProvisioned`, `TenantProvisioningFailed`, `TenantSuspended`, `TenantActivated` and `TenantDeleted` (and `DomainRemoved`, which nothing dispatches yet). Listen with the framework's event system.
 
 - An event is dispatched after the central change is committed. Inside your own transaction it waits for the outermost commit, and a rollback drops it.
 - Listeners run in order, inside the call. A listener's error is logged and does not fail the call, but it stops the later listeners of that event. A panic is not caught.
@@ -168,11 +169,6 @@ Implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider
 ### Other things to know
 
 - **Never call `Provisioning::create` inside a central transaction.** `CREATE DATABASE` and the tenant migrations run outside it. If your transaction rolls back, the row is gone and the database stays; a later `create` of the same id refuses it as an orphan, and you have to remove it yourself.
-- **Destroying a tenant.** `Provisioning::destroy` needs `TENANCY_ALLOW_DESTRUCTIVE=true` **and** a `DropConfirmation::for_tenant(&id)` for that same id. Neither authenticates a person; they only guard against a slip. There is no command for it in 0.1. Enable it for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that calls `destroy`, never in a committed env file, a test setup or a script, and run everything else without it.
-  - The tenant's row moves to `deleted` **before** the storage is dropped, so identification answers 404 (not a 500 on storage that is gone).
-  - A `deleted` id is never provisioned again: `create` refuses it. To reuse an id, an operator must delete its `domains` rows and then its `tenants` row by hand first.
-  - A tenant being provisioned right now cannot be destroyed (`Conflict`).
-  - **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, `destroy` fails and the row and the database stay as they are.
 - A `Provisioning::create` request for domains that already belong to another tenant fails with `DomainTaken` before anything is created.
 - **Concurrent creates on a SQLite central database.** Cause of an earlier failure: SQLite has one write lock, and a writer that has just committed can take it again ahead of writers sleeping in the busy handler's backoff. With 8 concurrent creates, an unlucky create waited past the default busy timeout (5 s) and failed with `database is locked by another connection's write, and the busy timeout passed`. It was found by running the testbed's SEC-04 test ten times on SQLite (3 of 10 runs failed in its setup, which creates tenants 8 at a time). `SqlTenantRepository` now queues its own central access inside the process when the central database is SQLite: writes take an exclusive turn, first-come first-served, and every central read (lookups by id and by domain, which request identification uses, listings and domain reads) takes a shared turn, because in a rollback-journal mode a run of commits can starve reads as well. The queue is one per central connection name for the whole process, shared by every repository over that name. A test creates 50 tenants concurrently (`fifty_concurrent_creates_on_a_sqlite_central_database_all_succeed`; it failed 11 of 20 runs before the change). What is outside the queue still depends on SQLite's own busy handling: your application's other queries on the same file (sessions, cache, jobs), any other process, and a second connection name pointing at the same file. For that case:
   - Use WAL and a generous `busy_timeout` (milliseconds) in the central URL, for example `DATABASE_URL=sqlite://storage/central.sqlite?mode=rwc&journal_mode=wal&busy_timeout=30000`. WAL lets readers and the writer run side by side and shortens commits. The framework accepts `journal_mode`, `synchronous` and `busy_timeout` in a SQLite URL. Without them it opens a writable database file in WAL mode with a busy timeout of 5 seconds.
@@ -181,10 +177,59 @@ Implement `tenantkit::TenantSeeder` and register it with `TenancyServiceProvider
   - On SQLite, do not call the repository (or anything that identifies a tenant, such as a request through `identify_tenant`) inside a central transaction of your own. Your transaction can hold SQLite's write lock while it waits for the queue's turn, and the writer holding that turn can be waiting on your lock. It resolves only when `busy_timeout` expires.
   - A write that is cancelled mid-transaction frees its turn before the rollback finishes, so the next writer may briefly meet SQLite's own busy handling, bounded by `busy_timeout`.
 
+## Suspending and deleting
+
+| Command | In code | What it does |
+|---|---|---|
+| `tenants:suspend <id>` | `Lifecycle::suspend` | A `ready` tenant becomes `suspended`. |
+| `tenants:activate <id>` | `Lifecycle::activate` | A `suspended` tenant becomes `ready`. Then run `tenants:migrate --tenant <id>`: migrations released meanwhile were not applied to it. |
+| `tenants:delete <id> --confirm=<id>` | `Lifecycle::delete` with `DeleteConfirmation::for_tenant` | A `failed`, `ready` or `suspended` tenant becomes `deleted`. **Its database is kept.** |
+| `tenants:delete <id> --confirm=<id> --drop-database` | the same with `.drop_database()` | The database is removed too. Needs `TENANCY_ALLOW_DESTRUCTIVE=true`. |
+
+Every other move is refused with a message naming the two statuses, and a tenant in `provisioning` with a conflict. None of these asks who you are: put your own authorization in front of code that calls `Lifecycle`.
+
+### Where a suspended tenant is refused
+
+| Path | Refused? |
+|---|---|
+| A request identified by `identify_tenant` | Yes: 403, or 503 with `TENANCY_SUSPENDED_STATUS=503`. The handler does not run. |
+| A queued job or a scheduled task that uses `tenancy::run_active` | Yes. The work does not run. |
+| `tenants:migrate` | Yes. With `--tenant` it exits 1; a run over every tenant prints `<id>: skipped (suspended)` and goes on. |
+| Your own command that uses `tenancy::run_active` | Yes. |
+| `tenancy::run` and `TenantMigrator::migrate` | **No.** They do not check the status. |
+
+- **Jobs.** Store a `TenantRef` in the job and call `tenancy::run_active(&self.tenant, async { .. }).await??` in `handle`. A refusal is the job's error. A job runs once by default; with more tries, each attempt is gated again, and `Attempt::fail` ends it.
+- **Scheduled tasks.** In a `schedule.call(..)` closure, call `run_active` for each tenant and skip `TenantSuspended`, `TenantUnavailable` and `TenantNotFound`. `schedule.command(..)` starts a new process, so that command must use `run_active` itself.
+- **Central code can still read a suspended or deleted tenant**: `tenancy::central(async { repo.find(&id).await })`.
+- `run_active` reads the row again on every call, whatever your record says. Inside one tenant's scope it refuses to switch to another; wrap it in `tenancy::central` to switch on purpose.
+
+### What suspending does not stop
+
+The check is made when work **starts**.
+
+- A tenant suspended or deleted after the check is not noticed by that request, job or task. Spawned tasks, open transactions and streams, and checked-out connections go on.
+- Suspend and delete close the tenant's pool in the process that runs them. Running work there loses the database at its next query made by name, so **it can end half done**. A request that already passed the check can register the pool again. On SQLite that pool cannot create a file: a dropped database does not come back.
+- Other processes keep their pools until those are idle. Restart them, or end the sessions on the database server, when revoking access must take effect at once.
+- If the status write fails (a connection lost during the commit), the command reports the error, no event is sent and nothing is dropped. The write may have been committed: check with `tenants:list`.
+
+### Deleting
+
+- The row stays as a tombstone. **A deleted id is never used again**: `create` refuses it and `resume` does not continue it.
+- Its domains stay assigned to it: they answer 404, and no other tenant can take them.
+- Without `--drop-database` the database is kept, and you can drop it later with `tenants:delete <id> --confirm=<id> --drop-database`.
+- **A database is dropped only when its marker matches the row.** Without a marker, with another one, or when it cannot be read, the drop is refused and the row and the database stay as they are. Deleting without the drop is still possible.
+- The row becomes `deleted` **before** the database goes, so identification answers 404 and never a 500 on storage that is gone. If the drop then fails, the tenant stays `deleted` with its data: run the same command again.
+- `TenantDeleted` listeners run after the row is written and **before** the database is dropped. A slow listener delays the drop. One that panics stops it: the tenant stays `deleted` with its database, and running the delete again with `--drop-database` works. The tenant's pool is closed in both cases.
+- On PostgreSQL the drop ends the database's sessions (`DROP DATABASE ... WITH (FORCE)`). The server can refuse it (prepared transactions, a logical replication slot, a role that may not end a session): the tenant is then `deleted` with its database. SQLite can end nothing: a connection that is still open keeps reading the removed file.
+- A drop inside a transaction on the central connection is refused: a rollback would bring the row back without its database. On SQLite do not call `Lifecycle` inside a central transaction of your own at all (see the queue above).
+- Enable the drop for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that drops, never in a committed env file, a test setup or a script. The confirmation and the variable guard against a slip; they do not authenticate anybody.
+- Rare leftovers, to check by hand: a run that was taken over and is still alive can create an empty, unmarked database after the drop; a SQLite drop that failed half way can leave `<id>.sqlite-wal` or `-shm`, which a retry does not remove; a `tenants:migrate` that is running while its tenant is deleted fails.
+- `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant.
+
 ## Migrations
 
 - Central migrations (yours and the two from tenantkit) run with the framework's `migrate`. Tenant migrations run only through tenantkit: `tenants:create` runs them on the new tenant, `tenants:migrate` on existing ones.
-- `tenants:migrate` runs **one tenant at a time** and **stops at the first failure**, exiting with status 1. Without `--tenant`, tenants that are not `ready` are skipped. With `--tenant <id>` for a tenant that is not `ready`, the command refuses and exits 1. Run it again after you fix the failure: finished tenants have nothing pending.
+- `tenants:migrate` runs **one tenant at a time** and **stops at the first failure**, exiting with status 1. Without `--tenant`, tenants that are not `ready` are skipped, a suspended one with a line saying so. With `--tenant <id>` for a tenant that is not `ready`, the command refuses and exits 1. Each tenant is read again just before its migration. Run it again after you fix the failure: finished tenants have nothing pending.
 - Migrations on one tenant are serialised by a lock. On PostgreSQL it is an advisory transaction lock taken on a separate connection to the template database. That connection is held for the whole migration run of one tenant, so size `TENANCY_RESERVED_CONNECTIONS` for it. A PostgreSQL `idle_in_transaction_session_timeout` shorter than your longest tenant migration aborts the run, because the lock transaction sits idle while the migration works on the tenant's own connection. On SQLite the lock is a `.lock` file in the tenant directory.
 - The lock times out after 30 seconds and the run fails with a conflict. The lock is released on success, error, panic and cancellation.
 - tenantkit never rolls back migrations that already ran on other tenants. Fix the failing migration and run `tenants:migrate` again.
@@ -262,8 +307,8 @@ The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
 5. Your proxy overwrites `X-Forwarded-Host` and the proxy's address is in `trust_proxies`.
 6. `TENANCY_SERVER_MAX_CONNECTIONS`, `TENANCY_RESERVED_CONNECTIONS` and `TENANCY_INSTANCES` match your servers. Boot logs no `CapacityBelowExpected` warning.
 7. Your tables do not collide with `tenants` and `domains`.
-8. Tenant data in cache keys, queued jobs and file paths is separated by your own code.
-9. `TENANCY_ALLOW_DESTRUCTIVE` stays `false` except while you run a destroy.
+8. Tenant data in cache keys, queued jobs and file paths is separated by your own code. Jobs and scheduled tasks enter a tenant with `tenancy::run_active`.
+9. `TENANCY_ALLOW_DESTRUCTIVE` stays `false` except while you drop a tenant's database.
 10. You have tested a tenant create, a tenant migration and a recovery from `provisioning` on a copy of your setup.
 11. With header or path identification: every tenant route has authentication and then `identify_tenant`, your authorizer denies a non-member, and `TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV` is unset.
 

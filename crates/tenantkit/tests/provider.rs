@@ -197,7 +197,7 @@ async fn the_404_fallback_runs_inside_the_identification_middleware(app: Applica
     seed_tenant("umbrella", TenantStatus::Suspended, &[]).await;
 
     // A path no route matches is answered by the framework's 404. The gate applies before
-    // routing, so on a suspended tenant's host the same path is a 503, not a 404: proof that the
+    // routing, so on a suspended tenant's host the same path is a 403, not a 404: proof that the
     // middleware wraps the unmatched-route path too.
     app.get("http://acme.app.test/no-such-route")
         .await
@@ -207,7 +207,7 @@ async fn the_404_fallback_runs_inside_the_identification_middleware(app: Applica
         .assert_not_found();
     app.get("http://umbrella.app.test/no-such-route")
         .await
-        .assert_status(503);
+        .assert_status(403);
     app.get("http://nope.app.test/no-such-route")
         .await
         .assert_not_found();
@@ -229,7 +229,7 @@ async fn the_api_group_runs_inside_the_identification_middleware(app: Applicatio
     );
     app.get("http://umbrella.app.test/api/whoami")
         .await
-        .assert_status(503);
+        .assert_status(403);
     app.get("http://nope.app.test/api/whoami")
         .await
         .assert_not_found();

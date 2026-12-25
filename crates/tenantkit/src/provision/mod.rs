@@ -46,8 +46,9 @@ use self::seed::Seeding;
 
 use crate::domain::DomainName;
 use crate::error::TenancyError;
-use crate::events::{DomainAdded, TenantCreated, emit};
+use crate::events::{DomainAdded, TenantCreated, TenantDeleted, emit};
 use crate::id::TenantId;
+use crate::lifecycle::{after_write, closes_pool};
 use crate::migrate::TenantMigrator;
 use crate::registry::ConnectionRegistry;
 use crate::repository::TenantRepository;
@@ -142,6 +143,18 @@ pub struct Provisioning {
     seeding: Option<Seeding>,
 }
 
+/// Closes the tenant's pool when dropped: on return, on a panic and when the future is cancelled.
+struct ForgetPool<'a> {
+    registry: &'a ConnectionRegistry,
+    id: &'a TenantId,
+}
+
+impl Drop for ForgetPool<'_> {
+    fn drop(&mut self) {
+        self.registry.forget(self.id);
+    }
+}
+
 impl std::fmt::Debug for Provisioning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Provisioning")
@@ -227,7 +240,7 @@ impl Provisioning {
     /// [`TenancyError::Conflict`] for a `provisioning` one or when another run claimed the tenant
     /// first, and otherwise the errors of [`create`](Self::create).
     pub async fn resume(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
-        self.resume_from(id, &[TenantStatus::Pending, TenantStatus::Failed])
+        self.resume_from(id, &[TenantStatus::Pending, TenantStatus::Failed], None)
             .await
     }
 
@@ -239,24 +252,35 @@ impl Provisioning {
     /// until then, beside the new one. Never call it to get past a `Conflict` from a request or
     /// a retry loop.
     ///
+    /// `seen_attempts` is [`ProvisioningState::attempts`] as you read it when you decided that
+    /// run is dead. A run claimed since then is not superseded.
+    ///
     /// # Errors
     ///
     /// Those of [`resume`](Self::resume), except that `provisioning` is not refused.
-    pub async fn take_over(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
+    /// [`TenancyError::Conflict`], with nothing claimed, when the tenant has been claimed since
+    /// `seen_attempts` was read, also if it is `ready` by now.
+    pub async fn take_over(
+        &self,
+        id: &TenantId,
+        seen_attempts: i64,
+    ) -> Result<Tenant, TenancyError> {
         use TenantStatus::{Failed, Pending, Provisioning};
 
-        self.resume_from(id, &[Pending, Failed, Provisioning]).await
+        let claimable = [Pending, Failed, Provisioning];
+        self.resume_from(id, &claimable, Some(seen_attempts)).await
     }
 
     /// [`resume`](Self::resume) of a tenant that is still `failed`.
     pub(crate) async fn resume_failed(&self, id: &TenantId) -> Result<Tenant, TenancyError> {
-        self.resume_from(id, &[TenantStatus::Failed]).await
+        self.resume_from(id, &[TenantStatus::Failed], None).await
     }
 
     async fn resume_from(
         &self,
         id: &TenantId,
         claimable: &[TenantStatus],
+        seen_attempts: Option<i64>,
     ) -> Result<Tenant, TenancyError> {
         let tenant = self
             .repo
@@ -264,6 +288,9 @@ impl Provisioning {
             .await?
             .ok_or(TenancyError::TenantNotFound)?;
         let state = self.state_of(id).await?;
+        if seen_attempts.is_some_and(|seen| seen != state.attempts) {
+            return Err(TenancyError::Conflict);
+        }
         match state.status {
             TenantStatus::Ready => Ok(Tenant {
                 status: TenantStatus::Ready,
@@ -359,10 +386,15 @@ impl Provisioning {
         Ok(())
     }
 
+    /// The drop half of [`Lifecycle::delete`](crate::Lifecycle::delete), which is what an
+    /// application calls; this one also accepts a `pending` tenant.
+    ///
     /// Marks the tenant [`TenantStatus::Deleted`], forgets its pool, then destroys its storage.
     /// From the status change on, identification answers 404 for the tenant's hosts. A deleted
     /// id is never provisioned again. Retrying after a failed storage drop is safe: an already
-    /// deleted row stays deleted and a missing database or file is not an error.
+    /// deleted row stays deleted and a missing database or file is not an error. A
+    /// [`TenantDeleted`] listener runs before the drop: one that panics, or a call cancelled
+    /// while it runs, leaves the database for a retry, with no pool open.
     ///
     /// **A database that exists is dropped only when its marker proves it is this tenant's.** The
     /// marker is read before anything changes, and again right before the drop.
@@ -394,14 +426,22 @@ impl Provisioning {
         // A refusal leaves the row as it is.
         self.owned_storage(tenant).await?;
         // The row goes to `deleted` before the storage: from here on identification answers
-        // 404, never a 500 on storage that is gone.
-        self.mark_deleted(&tenant.id).await?;
-        let destroyed = self.drop_owned(tenant, confirm).await;
-        // A request that raced the destroy can have registered a pool in between. Forget it
-        // too, so no pool outlives the storage it points at (it would be reused for a
-        // re-provisioned tenant, whose target fingerprint is the same).
-        self.registry.forget(&tenant.id);
-        destroyed
+        // 404, never a 500 on storage that is gone. The open pool stays for the second proof.
+        let moved = self.mark_deleted(&tenant.id, false).await?;
+        // Armed only now, with no `.await` since the return: a refused drop must not close the
+        // pool of a provisioning run that owns the tenant. From here, however this ends (a
+        // panicking listener or a cancelled future included), no pool is left behind. That also
+        // covers one a racing request registered during the drop: it would be reused for a
+        // re-provisioned tenant, whose target fingerprint is the same.
+        let _pool = ForgetPool {
+            registry: &self.registry,
+            id: &tenant.id,
+        };
+        if moved {
+            let id = tenant.id.clone();
+            emit(TenantDeleted { id }).await;
+        }
+        self.drop_owned(tenant, confirm).await
     }
 
     async fn refuse_provisioning(&self, id: &TenantId) -> Result<(), TenancyError> {
@@ -443,28 +483,47 @@ impl Provisioning {
         self.provisioner.destroy(tenant, confirm).await
     }
 
-    /// Moves the tenant's row to [`TenantStatus::Deleted`]. A row that is already deleted (a
-    /// retried destroy) or missing (storage without a row) is left as it is. A tenant being
-    /// provisioned right now is [`TenancyError::Conflict`], as is a row that changed under us.
-    async fn mark_deleted(&self, id: &TenantId) -> Result<(), TenancyError> {
+    /// Moves the tenant's row to [`TenantStatus::Deleted`] and returns whether this call moved
+    /// it; only then does the caller dispatch [`TenantDeleted`]. With `forget` the pool of a
+    /// moved row is closed here, **before** the event, so a listener cannot keep it open;
+    /// without it the caller must close it however it ends (a drop first proves the storage once
+    /// more on the open one). A write that failed closes the pool either way, one that lost a
+    /// race never does: the pool may be the winner's. A row that is already deleted (a retried
+    /// destroy) or missing (storage without a row) is left as it is. A tenant being provisioned
+    /// right now is [`TenancyError::Conflict`], as is a row that changed under us.
+    pub(crate) async fn mark_deleted(
+        &self,
+        id: &TenantId,
+        forget: bool,
+    ) -> Result<bool, TenancyError> {
         let Some(current) = self.repo.find(id).await? else {
-            return Ok(());
+            return Ok(false);
         };
         match current.status {
-            TenantStatus::Deleted => Ok(()),
+            TenantStatus::Deleted => Ok(false),
             status if status.can_transition_to(TenantStatus::Deleted) => {
-                if self
+                let written = self
                     .repo
                     .transition(id, status, TenantStatus::Deleted)
-                    .await?
-                {
-                    Ok(())
-                } else {
-                    Err(TenancyError::Conflict)
+                    .await;
+                after_write(&self.registry, id, closes_pool(&written, forget));
+                if !written? {
+                    return Err(TenancyError::Conflict);
                 }
+                Ok(true)
             }
             _ => Err(TenancyError::Conflict),
         }
+    }
+
+    /// The central registry the tenants are written through.
+    pub(crate) fn repo(&self) -> &dyn TenantRepository {
+        &*self.repo
+    }
+
+    /// The tenant connection pools.
+    pub(crate) fn registry(&self) -> &ConnectionRegistry {
+        &self.registry
     }
 }
 

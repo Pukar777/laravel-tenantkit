@@ -13,6 +13,7 @@ use laravel_database::db::migrations::MigrationsInternals as _;
 
 use crate::config::TenancyConfig;
 use crate::error::BootCheckError;
+use crate::gate::SuspendedStatus;
 
 pub(crate) use untrusted::is_dev_environment;
 
@@ -89,7 +90,8 @@ pub enum BootWarning {
 ///    ([`BootCheckError::CentralDomainsMissing`]);
 /// 7. an authorizer exists when identification needs one: for an untrusted resolver, unless the
 ///    development flag is set in a local or testing environment, and always for authorized
-///    trusted resolutions ([`BootCheckError::AuthorizerMissing`]).
+///    trusted resolutions ([`BootCheckError::AuthorizerMissing`]);
+/// 8. the suspended status is 403 or 503 ([`BootCheckError::SuspendedStatusInvalid`]).
 ///
 /// No error text holds a connection URL, a password or the value of an environment variable.
 ///
@@ -106,6 +108,7 @@ pub fn run_boot_checks(inputs: &BootInputs<'_>) -> Result<Vec<BootWarning>, Boot
         return Err(BootCheckError::CentralDomainsMissing);
     }
     let unauthorized = untrusted::check(inputs)?;
+    SuspendedStatus::try_from(inputs.tenancy.suspended_status)?;
     let mut warnings = warnings(inputs.tenancy);
     warnings.extend(unauthorized);
     Ok(warnings)

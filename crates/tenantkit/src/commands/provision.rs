@@ -55,13 +55,14 @@ async fn resume_one(
     id: &TenantId,
     force: bool,
 ) -> laravel::Result<u8> {
-    let Some(tenant) = repository.find(id).await? else {
+    // Read once: a take-over names the attempts this decision was made on.
+    let Some(state) = repository.provisioning_state(id).await? else {
         console.error(format!("tenant `{id}` was not found"));
         return Ok(FAILED);
     };
     // Only `--force` on a tenant seen in `provisioning` takes over. Every other case uses
     // `resume`, which refuses a tenant that a run has claimed just now.
-    let outcome = match tenant.status {
+    let outcome = match state.status {
         TenantStatus::Ready => {
             console.success(format!("Tenant `{id}` is already ready."));
             return Ok(0);
@@ -75,9 +76,10 @@ async fn resume_one(
         }
         TenantStatus::Provisioning => {
             console.warn(format!(
-                "taking over tenant `{id}`: a run that is still alive is superseded"
+                "taking over tenant `{id}` after attempt {}: a run that is still alive is superseded",
+                state.attempts
             ));
-            provisioning.take_over(id).await
+            provisioning.take_over(id, state.attempts).await
         }
         _ => provisioning.resume(id).await,
     };

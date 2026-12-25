@@ -53,14 +53,22 @@ pub enum TenancyError {
     #[status(404)]
     TenantNotFound,
 
-    /// The tenant exists but is not serving requests, for example while provisioning or when
-    /// suspended (503). `status` is for logs; the text is generic.
+    /// The tenant exists but is not serving requests, for example while provisioning (503). A
+    /// suspended tenant is [`TenantSuspended`](Self::TenantSuspended) unless
+    /// `TENANCY_SUSPENDED_STATUS=503`. `status` is for logs; the text is generic.
     #[error("service unavailable")]
     #[status(503)]
     TenantUnavailable {
         /// The tenant's current status.
         status: TenantStatus,
     },
+
+    /// The tenant is suspended (403). The text does not say so.
+    /// `TENANCY_SUSPENDED_STATUS=503` answers [`TenantUnavailable`](Self::TenantUnavailable)
+    /// instead.
+    #[error("access refused")]
+    #[status(403)]
+    TenantSuspended,
 
     /// More than one identification source matched and they disagree (400). `sources` names the
     /// resolvers for logs; the text is generic.
@@ -291,6 +299,12 @@ pub enum BootCheckError {
         resolvers: Vec<String>,
     },
 
+    /// `TENANCY_SUSPENDED_STATUS` is neither 403 nor 503.
+    #[error(
+        "TENANCY_SUSPENDED_STATUS must be 403 or 503; set it to one of the two, or leave it unset for 403"
+    )]
+    SuspendedStatusInvalid,
+
     /// The identification middleware is installed but a service it needs cannot be built.
     #[error(
         "the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, \"Boot errors\")"
@@ -339,6 +353,7 @@ mod tests {
             ),
             (TenancyError::Unauthenticated, 401),
             (TenancyError::Forbidden, 403),
+            (TenancyError::TenantSuspended, 403),
             (TenancyError::AlreadyExists, 409),
             (TenancyError::DomainTaken, 409),
             (TenancyError::Conflict, 409),
@@ -380,6 +395,7 @@ mod tests {
             .to_string(),
             TenancyError::Unauthenticated.to_string(),
             TenancyError::Forbidden.to_string(),
+            TenancyError::TenantSuspended.to_string(),
             TenancyError::AlreadyExists.to_string(),
             TenancyError::DomainTaken.to_string(),
             TenancyError::Conflict.to_string(),
@@ -442,7 +458,7 @@ mod tests {
         ));
     }
 
-    const ALL: [&str; 11] = [
+    const ALL: [&str; 12] = [
         "AuthorizerMissing",
         "CacheConnectionNotCentral",
         "CacheLockConnectionNotCentral",
@@ -452,6 +468,7 @@ mod tests {
         "MiddlewareServiceUnavailable",
         "QueueConnectionNotCentral",
         "SessionConnectionNotCentral",
+        "SuspendedStatusInvalid",
         "TemplateConnectionUnusable",
         "TenantMigrationsRegisteredOnApp",
     ];
@@ -471,6 +488,7 @@ mod tests {
             }
             BootCheckError::TemplateConnectionUnusable { .. } => "TemplateConnectionUnusable",
             BootCheckError::CentralDomainsMissing => "CentralDomainsMissing",
+            BootCheckError::SuspendedStatusInvalid => "SuspendedStatusInvalid",
             BootCheckError::AuthorizerMissing { .. } => "AuthorizerMissing",
             BootCheckError::MiddlewareServiceUnavailable { .. } => "MiddlewareServiceUnavailable",
         }
@@ -537,6 +555,10 @@ mod tests {
             (
                 BootCheckError::CentralDomainsMissing,
                 &["TENANCY_CENTRAL_DOMAINS"],
+            ),
+            (
+                BootCheckError::SuspendedStatusInvalid,
+                &["TENANCY_SUSPENDED_STATUS", "403", "503"],
             ),
             (
                 BootCheckError::MiddlewareServiceUnavailable { service: "svc" },

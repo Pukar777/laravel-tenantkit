@@ -20,8 +20,8 @@ use tenantkit::util::BoxFuture;
 use tenantkit::{
     Authorization, Authorizer, Bootstrapper, ChainMode, DomainName, HeaderResolver, HostPolicy,
     Identification, PathResolver, Resolution, Resolver, ResolverChain, ScopedFuture,
-    SqlTenantRepository, SubdomainResolver, Tenancy, TenancyError, Tenant, TenantRepository,
-    TenantStatus, identify_tenant,
+    SqlTenantRepository, SubdomainResolver, SuspendedStatus, Tenancy, TenancyError, Tenant,
+    TenantRepository, TenantStatus, identify_tenant,
 };
 
 use super::db::{CENTRAL, builder, migrated, seed_tenant};
@@ -38,6 +38,8 @@ pub struct Options {
     pub header: &'static str,
     pub header_priority: i32,
     pub first_match: bool,
+    /// What a suspended tenant answers.
+    pub suspended: SuspendedStatus,
 }
 
 impl Default for Options {
@@ -46,6 +48,7 @@ impl Default for Options {
             header: "x-tenant",
             header_priority: 10,
             first_match: false,
+            suspended: SuspendedStatus::default(),
         }
     }
 }
@@ -415,7 +418,7 @@ fn identification(options: Options, probe: Arc<Probe>) -> Result<Identification,
     } else {
         chain
     };
-    Ok(Identification::new(chain, hosts))
+    Ok(Identification::new(chain, hosts).with_suspended_status(options.suspended))
 }
 
 /// An application with its own probe; [`probe`] reads it inside the application scope.

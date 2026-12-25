@@ -21,9 +21,9 @@ use crate::tenancy::Tenancy;
 ///   has **no tenant**, and its default connection is the central database.
 ///
 /// Any error of the identification is the response: 404 for an unknown tenant or a deleted one,
-/// 401 or 403 when the authorizer does not allow a claimed tenant, 503 for a tenant that is not
-/// `ready`, 400 for ambiguous identification. A request that names no tenant is never served as
-/// central.
+/// 401 or 403 when the authorizer does not allow a claimed tenant, 403 for a suspended one (503
+/// with `TENANCY_SUSPENDED_STATUS=503`), 503 for any other tenant that is not `ready`, 400 for
+/// ambiguous identification. A request that names no tenant is never served as central.
 ///
 /// # Errors
 ///

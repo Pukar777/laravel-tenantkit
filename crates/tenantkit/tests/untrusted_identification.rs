@@ -12,8 +12,8 @@ use laravel::config::app::Environment;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use tenantkit::{
-    Authorization, BootCheckError, ChainMode, ResolverChain, TenancyError, TenancyServiceProvider,
-    TenantStatus, identify_tenant,
+    Authorization, BootCheckError, ChainMode, ResolverChain, SuspendedStatus, TenancyError,
+    TenancyServiceProvider, TenantStatus, identify_tenant,
 };
 
 use common::app::{builder_without_provider, provision, scope};
@@ -698,7 +698,16 @@ async fn a_deleted_tenant_claim_is_404_and_skips_the_authorizer(app: Application
     assert_no_scope().await;
 }
 
-#[laravel::test(app = create)]
+/// The setting of `TENANCY_SUSPENDED_STATUS=503`: this harness builds its own
+/// `Identification`, so it is set on the builder.
+fn create_suspended_503() -> Application {
+    common::untrusted::app(Options {
+        suspended: SuspendedStatus::Unavailable,
+        ..Options::default()
+    })
+}
+
+#[laravel::test(app = create_suspended_503)]
 async fn a_suspended_tenant_claim_is_403_for_a_non_member_and_503_for_a_member(app: Application) {
     let _harness = standard(&app).await;
     claim(&app, 1, "/guarded/marker", "umbrella")

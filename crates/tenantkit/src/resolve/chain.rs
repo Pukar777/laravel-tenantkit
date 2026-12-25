@@ -8,7 +8,7 @@ use laravel::http::Request;
 use super::{Resolution, Resolver};
 use crate::authorize::{Authorization, Authorizer};
 use crate::error::TenancyError;
-use crate::status::TenantStatus;
+use crate::gate::is_deleted;
 
 /// What a [`ResolverChain`] does when more than one resolver matches.
 ///
@@ -169,7 +169,7 @@ impl ResolverChain {
             };
         };
         // Indistinguishable from an unknown id, for members too.
-        if resolution.tenant.status == TenantStatus::Deleted {
+        if is_deleted(&resolution.tenant) {
             return Ok(None);
         }
         match authorizer.authorize(request, &resolution.tenant).await? {

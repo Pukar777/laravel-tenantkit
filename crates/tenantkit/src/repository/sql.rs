@@ -348,6 +348,8 @@ impl TenantRepository for SqlTenantRepository {
                 "SELECT tenants.id, tenants.status, tenants.strategy, tenants.data, \
                  tenants.created_at FROM tenants WHERE tenants.id = {id}"
             )
+            // The status decides access: never a lagging replica.
+            .use_write_connection()
             .select_one_as::<TenantRow>()
             .await?;
             row.map(Tenant::try_from).transpose()
@@ -369,6 +371,7 @@ impl TenantRepository for SqlTenantRepository {
                  JOIN tenants ON tenants.id = domains.tenant_id \
                  WHERE domains.domain = {domain}"
             )
+            .use_write_connection()
             .select_one_as::<TenantRow>()
             .await?;
             row.map(Tenant::try_from).transpose()

@@ -81,6 +81,24 @@ impl From<&Tenant> for TenantRef {
     }
 }
 
+impl AsRef<TenantId> for TenantId {
+    fn as_ref(&self) -> &TenantId {
+        self
+    }
+}
+
+impl AsRef<TenantId> for Tenant {
+    fn as_ref(&self) -> &TenantId {
+        &self.id
+    }
+}
+
+impl AsRef<TenantId> for TenantRef {
+    fn as_ref(&self) -> &TenantId {
+        &self.id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

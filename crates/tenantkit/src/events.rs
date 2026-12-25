@@ -48,7 +48,7 @@ pub struct TenantProvisioningFailed {
     pub error: String,
 }
 
-/// A tenant was suspended. Not dispatched by this release.
+/// [`Lifecycle::suspend`](crate::Lifecycle::suspend) suspended a tenant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TenantSuspended {
@@ -56,7 +56,7 @@ pub struct TenantSuspended {
     pub id: TenantId,
 }
 
-/// A suspended tenant serves again. Not dispatched by this release.
+/// [`Lifecycle::activate`](crate::Lifecycle::activate) made a suspended tenant `ready` again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TenantActivated {
@@ -64,7 +64,9 @@ pub struct TenantActivated {
     pub id: TenantId,
 }
 
-/// A tenant was deleted. Not dispatched by this release.
+/// A tenant's row became `deleted`, by [`Lifecycle::delete`](crate::Lifecycle::delete) or
+/// [`Provisioning::destroy`](crate::Provisioning::destroy). It does not say the tenant's
+/// database is gone, and a retried drop dispatches nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TenantDeleted {

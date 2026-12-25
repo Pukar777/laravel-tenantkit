@@ -291,11 +291,11 @@ async fn an_unknown_subdomain_is_404(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn a_suspended_tenant_is_503_and_its_handler_never_runs(app: Application) {
+async fn a_suspended_tenant_is_403_and_its_handler_never_runs(app: Application) {
     let _harness = standard(&app).await;
     for host in ["umbrella.app.test", "umbrella.example.test"] {
         let response = app.get(format!("http://{host}/count")).await;
-        response.assert_status(503);
+        response.assert_status(403);
         assert_generic(&response, &["umbrella", "suspended", "example"]);
     }
     assert_eq!(hits().await, 0, "the handler of a suspended tenant ran");
@@ -568,7 +568,7 @@ async fn tenant_data_is_not_readable_from_the_error_body_for_5xx(app: Applicatio
     boom.assert_status(500);
     assert_generic(&boom, &["acme", "exploded", "tenant"]);
     let suspended = app.get("http://umbrella.app.test/whoami").await;
-    suspended.assert_status(503);
+    suspended.assert_status(403);
     assert_generic(&suspended, &["umbrella", "suspended", "tenant"]);
 }
 
@@ -628,7 +628,7 @@ async fn json_clients_get_only_generic_messages_on_every_refusal(app: Applicatio
     let cases = [
         ("http://unknown.example.test/whoami", 404, "not found"),
         ("http://nope.app.test/whoami", 404, "not found"),
-        ("http://umbrella.app.test/whoami", 503, "server error"),
+        ("http://umbrella.app.test/whoami", 403, "access refused"),
     ];
     for (url, status, message) in cases {
         let response = app.get(url).header("accept", "application/json").await;

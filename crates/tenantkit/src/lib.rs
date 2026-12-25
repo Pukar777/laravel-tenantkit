@@ -14,9 +14,12 @@
 //! Each tenant owns a database (PostgreSQL) or a file (SQLite), so a query can only see one
 //! tenant's rows. The tenant is explicit: it is a task-local scope set by [`tenancy::run`] (the
 //! identification middleware does this for every request it is attached to), never a global, and
-//! code outside a scope has no tenant. It fails closed: an unknown host is a 404, a tenant that is not `ready`
-//! is a 503, [`tenancy::current`] outside a scope is an error and never a default tenant, and an
-//! unsafe configuration stops the application at boot.
+//! code outside a scope has no tenant. It fails closed: an unknown host or a `deleted` tenant is
+//! a 404, a `suspended` tenant is a 403 (503 with `TENANCY_SUSPENDED_STATUS=503`), a `pending`,
+//! `provisioning` or `failed` tenant is a 503, an ambiguous host is a 400,
+//! [`tenancy::current`] outside a scope is an error and never a default tenant, and an unsafe
+//! configuration stops the application at boot. A job, a scheduled task or a command enters a
+//! tenant with `tenancy::run_active`, which checks the status.
 //!
 //! ## Features
 //!
@@ -141,6 +144,7 @@ pub mod carrier;
 mod config;
 mod domain;
 mod error;
+mod gate;
 mod id;
 mod identify;
 mod middleware;
@@ -152,10 +156,12 @@ mod tenant;
 pub mod util;
 
 cfg_db! {
+    mod active;
     pub mod boot;
     pub mod commands;
     pub mod database;
     pub mod events;
+    mod lifecycle;
     pub mod migrate;
     mod migrations;
     pub mod provision;
@@ -170,6 +176,7 @@ pub use carrier::ContextCarrier;
 pub use config::{ConnectionBudget, TenancyConfig};
 pub use domain::DomainName;
 pub use error::{BootCheckError, TenancyError};
+pub use gate::SuspendedStatus;
 pub use id::TenantId;
 pub use identify::{Identification, Identified};
 pub use middleware::identify_tenant;
@@ -184,6 +191,7 @@ pub use tenant::{NewTenant, Tenant, TenantRef};
 cfg_db! {
     pub use boot::{BootInputs, BootWarning, run_boot_checks};
     pub use database::DatabaseBootstrapper;
+    pub use lifecycle::{DeleteConfirmation, Lifecycle};
     pub use provider::TenancyServiceProvider;
     pub use migrate::{MigrationLock, SqliteFileLock, TenantMigrator};
     pub use migrations::central_migrations;

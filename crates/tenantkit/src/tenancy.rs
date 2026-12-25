@@ -17,8 +17,8 @@
 //!   the caller's own `laravel::context`, so concurrent tasks overwrite each other's context
 //!   values and a write survives a panic. The context value written by the
 //!   [`ContextCarrier`] is therefore only a *mirror*: never authoritative and never read for
-//!   authorisation, including by a job middleware (a job would carry its `TenantRef` in its own
-//!   job data; 0.1 has no job support). [`current`] is the source of truth.
+//!   authorisation, including by a job middleware (a job carries its `TenantRef` in its own
+//!   job data and enters with `run_active`). [`current`] is the source of truth.
 //!
 //! # Spawning
 //!
@@ -31,7 +31,11 @@ use std::sync::Arc;
 use crate::bootstrap::{Bootstrapper, ScopedFuture};
 use crate::carrier::ContextCarrier;
 use crate::error::TenancyError;
+use crate::gate::SuspendedStatus;
 use crate::tenant::Tenant;
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+pub use crate::active::run_active;
 
 tokio::task_local! {
     /// The scope of the running task. Unset means "no scope".
@@ -54,6 +58,12 @@ enum Scope {
 pub struct Tenancy {
     central_connection: String,
     bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+    // Read by `run_active`, which needs a driver feature.
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql", feature = "sqlite")),
+        allow(dead_code)
+    )]
+    pub(crate) suspended: SuspendedStatus,
 }
 
 impl std::fmt::Debug for Tenancy {
@@ -77,7 +87,16 @@ impl Tenancy {
         Self {
             central_connection: central_connection.into(),
             bootstrappers,
+            suspended: SuspendedStatus::default(),
         }
+    }
+
+    /// Answers `run_active` for a suspended tenant with `suspended` instead of 403. The provider
+    /// sets it from `TENANCY_SUSPENDED_STATUS`.
+    #[must_use]
+    pub fn with_suspended_status(mut self, suspended: SuspendedStatus) -> Self {
+        self.suspended = suspended;
+        self
     }
 
     /// The name of the central database connection.
@@ -99,7 +118,8 @@ impl Tenancy {
     /// wraps the future (the first one outermost) and `fut` runs innermost.
     ///
     /// `fut` need not be `'static`. The tenant's status is **not** checked, so provisioning can
-    /// enter a tenant that is still `provisioning`; callers that serve requests check it first.
+    /// enter a tenant that is still `provisioning`. A job, a scheduled task or a command uses
+    /// `run_active`, which checks it.
     ///
     /// # Fails closed
     ///
@@ -188,7 +208,7 @@ impl Tenancy {
 }
 
 /// Resolves the [`Tenancy`] runtime registered in the application container.
-async fn runtime() -> Result<laravel::container::Inject<Tenancy>, TenancyError> {
+pub(crate) async fn runtime() -> Result<laravel::container::Inject<Tenancy>, TenancyError> {
     laravel::container::resolve::<Tenancy>()
         .await
         .map_err(|error| {

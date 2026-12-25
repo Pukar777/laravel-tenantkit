@@ -6,6 +6,8 @@ use laravel::console::{Console, clap};
 use laravel::container::Inject;
 
 use super::{FAILED, count};
+use crate::error::TenancyError;
+use crate::gate::{SuspendedStatus, gate};
 use crate::id::TenantId;
 use crate::migrate::TenantMigrator;
 use crate::repository::TenantRepository;
@@ -14,7 +16,8 @@ use crate::tenant::Tenant;
 /// Run the pending tenant migrations on one tenant or on every ready tenant, one at a time.
 ///
 /// Without `--tenant`, the run stops at the first tenant that fails and exits with status 1.
-/// Tenants that are not ready are skipped.
+/// Tenants that are not ready are skipped, a suspended one with a line saying so. Each tenant is
+/// read again and gated just before its migration.
 #[derive(clap::Parser)]
 #[command(name = "tenants:migrate")]
 pub struct MigrateTenantsCommand {
@@ -38,23 +41,38 @@ impl MigrateTenantsCommand {
     }
 }
 
+/// Reads the tenant now and passes it through the status gate. `None` for an unknown tenant.
+async fn read_and_gate(
+    repository: &dyn TenantRepository,
+    id: &TenantId,
+) -> Result<Option<(Tenant, Result<(), TenancyError>)>, TenancyError> {
+    Ok(repository.find(id).await?.map(|tenant| {
+        // Which refusal a suspended tenant gets does not matter to a console.
+        let verdict = gate(&tenant, SuspendedStatus::default());
+        (tenant, verdict)
+    }))
+}
+
 async fn migrate_one(
     console: &mut Console,
     repository: &dyn TenantRepository,
     migrator: &TenantMigrator,
     id: &TenantId,
 ) -> laravel::Result<u8> {
-    let Some(tenant) = repository.find(id).await? else {
-        console.error(format!("tenant `{id}` was not found"));
-        return Ok(FAILED);
+    let tenant = match read_and_gate(repository, id).await? {
+        Some((tenant, Ok(()))) => tenant,
+        Some((tenant, Err(_))) => {
+            console.error(format!(
+                "tenant `{id}` is `{}`, not ready; only ready tenants are migrated",
+                tenant.status
+            ));
+            return Ok(FAILED);
+        }
+        None => {
+            console.error(format!("tenant `{id}` was not found"));
+            return Ok(FAILED);
+        }
     };
-    if !tenant.status.is_ready() {
-        console.error(format!(
-            "tenant `{id}` is `{}`, not ready; only ready tenants are migrated",
-            tenant.status
-        ));
-        return Ok(FAILED);
-    }
     match run(migrator, tenant).await {
         Ok(ran) => {
             console.success(format!("Tenant `{id}` migrated ({}).", ran_text(ran)));
@@ -64,47 +82,70 @@ async fn migrate_one(
     }
 }
 
+/// How far a run over every tenant got.
+#[derive(Default)]
+struct Progress {
+    migrated: usize,
+    ran: usize,
+}
+
 async fn migrate_all(
     console: &mut Console,
     repository: &dyn TenantRepository,
     migrator: &TenantMigrator,
 ) -> laravel::Result<u8> {
-    let ready: Vec<Tenant> = repository
-        .all()
-        .await?
-        .into_iter()
-        .filter(|tenant| tenant.status.is_ready())
-        .collect();
-    if ready.is_empty() {
-        console.line("No ready tenants.");
-        return Ok(0);
-    }
-    let total = ready.len();
-    let mut ran_in_total = 0;
-    for (done, tenant) in ready.into_iter().enumerate() {
-        let id = tenant.id.clone();
+    let listed = repository.all().await?;
+    let mut progress = Progress::default();
+    for (position, listed_tenant) in listed.iter().enumerate() {
+        let id = &listed_tenant.id;
+        let tenant = match read_and_gate(repository, id).await? {
+            Some((tenant, Ok(()))) => tenant,
+            Some((_, Err(TenancyError::TenantSuspended))) => {
+                console.line(format!("{id}: skipped (suspended)"));
+                continue;
+            }
+            _ => continue,
+        };
         match run(migrator, tenant).await {
             Ok(ran) => {
                 console.line(format!("{id}: {}", ran_text(ran)));
-                ran_in_total += ran;
+                progress.migrated += 1;
+                progress.ran += ran;
             }
             Err(error) => {
-                report_failure(console, &id, &error);
+                report_failure(console, id, &error);
+                let left = would_migrate(&listed[position..]);
                 console.error(format!(
                     "Stopped after {} of {}.",
-                    count(done, "tenant"),
-                    count(total, "tenant")
+                    count(progress.migrated, "tenant"),
+                    count(progress.migrated + left, "tenant")
                 ));
                 return Ok(FAILED);
             }
         }
     }
+    report_total(console, &progress);
+    Ok(0)
+}
+
+/// How many of `listed` were ready when they were listed.
+fn would_migrate(listed: &[Tenant]) -> usize {
+    listed
+        .iter()
+        .filter(|tenant| gate(tenant, SuspendedStatus::default()).is_ok())
+        .count()
+}
+
+fn report_total(console: &mut Console, progress: &Progress) {
+    if progress.migrated == 0 {
+        console.line("No ready tenants.");
+        return;
+    }
     console.success(format!(
         "Migrated {} ({}).",
-        count(total, "tenant"),
-        ran_text(ran_in_total)
+        count(progress.migrated, "tenant"),
+        ran_text(progress.ran)
     ));
-    Ok(0)
 }
 
 async fn run(migrator: &TenantMigrator, tenant: Tenant) -> Result<usize, crate::TenancyError> {

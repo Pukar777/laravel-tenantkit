@@ -91,7 +91,7 @@ The provider does the rest:
 
 - loads the `TENANCY_*` settings;
 - registers the central `tenants` and `domains` migrations, which `migrate` runs;
-- registers the commands `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
+- registers the commands `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
 - appends the identification middleware to the global middleware, after the framework's `TrustHosts`;
 - runs the boot checks and refuses to start an unsafe configuration.
 
@@ -173,7 +173,8 @@ The identification middleware as this guide sets it up looks at the host of ever
 | one label under a central domain (`acme.app.test`) | the tenant whose id is `acme`, if it exists |
 | a host outside every central domain (`globex.example.test`) | the tenant that owns that domain in the `domains` table |
 | anything else, or a host that is not valid | 404 |
-| a tenant that exists but is not `ready` | 503 |
+| a `suspended` tenant | 403 (503 with `TENANCY_SUSPENDED_STATUS=503`) |
+| any other tenant that exists but is not `ready` | 503 |
 | a tenant that was deleted | 404 |
 
 Details that follow from the table:
@@ -356,8 +357,8 @@ The two `?` after `await` are two different errors. The first is `tenancy::run` 
 
 Two rules for work inside a tenant:
 
-- `tenancy::run` does not check the tenant's status. A command may run for a tenant that is `suspended` or still `provisioning`. Requests are checked by the middleware before they get this far.
-- A raw `tokio::spawn` loses the tenant. Use `tenantkit::tenancy::spawn`. A queued job does not carry the tenant in 0.1 (see the limits page).
+- `tenancy::run` does not check the tenant's status. In a command, a scheduled task or a job use `tenancy::run_active(&tenant, async { .. })` instead: it reads the tenant again and refuses one that is not `ready`, so a suspended tenant's work does not run. Requests are checked by the middleware before they get this far.
+- A raw `tokio::spawn` loses the tenant. Use `tenantkit::tenancy::spawn`. A queued job does not carry the tenant in 0.1: store a `TenantRef` in it and use `run_active` (see the limits page).
 
 ## Next
 

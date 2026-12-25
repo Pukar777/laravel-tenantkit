@@ -17,6 +17,7 @@ use tenantkit::{
 
 use super::common::db::{create, migrated};
 use super::common::harness::{Harness, tenant_migrations};
+use super::resume::state_of;
 use super::{id, request, status_of};
 
 /// The server under test and the names this run uses on it.
@@ -144,7 +145,10 @@ async fn marks_and_adopts(server: &Server, harness: &Harness, provisioning: &Pro
 
     let adopted = server.tenant("adopted");
     crashed_after_create(server, harness, &adopted).await;
-    let resumed = provisioning.take_over(&id(&adopted)).await.unwrap();
+    let resumed = provisioning
+        .take_over(&id(&adopted), state_of(harness, &adopted).await.attempts)
+        .await
+        .unwrap();
     assert_eq!(resumed.status, TenantStatus::Ready);
     let database_of_adopted = format!("tenant_{adopted}");
     assert_eq!(
@@ -190,7 +194,9 @@ async fn refuses_orphans(server: &Server, harness: &Harness, provisioning: &Prov
     server
         .run(Some(&database), "CREATE SEQUENCE other.leftover")
         .await;
-    let outcome = provisioning.take_over(&id(&used)).await;
+    let outcome = provisioning
+        .take_over(&id(&used), state_of(harness, &used).await.attempts)
+        .await;
     assert!(
         matches!(outcome, Err(TenancyError::OrphanUnmarked)),
         "{outcome:?}"
@@ -213,7 +219,9 @@ async fn refuses_large_objects(server: &Server, harness: &Harness, provisioning:
         .run(Some(&database), "SELECT lo_from_bytea(0, 'x')")
         .await;
 
-    let outcome = provisioning.take_over(&id(&blob)).await;
+    let outcome = provisioning
+        .take_over(&id(&blob), state_of(harness, &blob).await.attempts)
+        .await;
 
     assert!(
         matches!(outcome, Err(TenancyError::OrphanUnmarked)),

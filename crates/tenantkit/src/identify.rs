@@ -6,15 +6,16 @@
 //! 2. Only an **exact** central host is [`Identified::Central`].
 //! 3. Every other host goes through the chain; no match is `TenantNotFound`, never central. The
 //!    chain authorizes a claim of an untrusted source before it returns it.
-//! 4. The status gate: only a `ready` tenant is served.
+//! 4. The status gate, the one `tenancy::run_active` and `tenants:migrate` use too: only a
+//!    `ready` tenant is served.
 
 use std::sync::Arc;
 
 use laravel::http::Request;
 
 use crate::error::TenancyError;
+use crate::gate::{SuspendedStatus, gate};
 use crate::resolve::{HostPolicy, ResolverChain, host_is_ambiguous, request_host};
-use crate::status::TenantStatus;
 use crate::tenant::Tenant;
 
 /// Who a request is for.
@@ -33,9 +34,10 @@ pub enum Identified {
 /// A request is central only when its host **exactly** equals a configured central domain. A
 /// host that does not parse, that no resolver recognises or that names a `deleted` tenant is a
 /// 404 (`TenancyError::TenantNotFound`) and never falls back to central. A request that names
-/// its host in two ways that disagree is a 400 before any lookup. A tenant that is not `ready`
-/// is a 503 and its handler never runs. A failing lookup is an error, never "not found" and
-/// never central.
+/// its host in two ways that disagree is a 400 before any lookup. A `suspended` tenant is a 403
+/// (503 with `TENANCY_SUSPENDED_STATUS=503`), a `pending`, `provisioning` or `failed` one is a
+/// 503, and neither's handler runs. A failing lookup is an error, never "not found" and never
+/// central.
 ///
 /// A central host never names a tenant, so a header or a path sent to a central host is
 /// ignored: the request is central.
@@ -47,13 +49,26 @@ pub enum Identified {
 pub struct Identification {
     chain: ResolverChain,
     hosts: Arc<HostPolicy>,
+    suspended: SuspendedStatus,
 }
 
 impl Identification {
     /// Identification over `chain`, with `hosts` naming the central domains.
     #[must_use]
     pub fn new(chain: ResolverChain, hosts: Arc<HostPolicy>) -> Self {
-        Self { chain, hosts }
+        Self {
+            chain,
+            hosts,
+            suspended: SuspendedStatus::default(),
+        }
+    }
+
+    /// Answers a suspended tenant with `suspended` instead of 403. The provider sets it from
+    /// `TENANCY_SUSPENDED_STATUS`.
+    #[must_use]
+    pub fn with_suspended_status(mut self, suspended: SuspendedStatus) -> Self {
+        self.suspended = suspended;
+        self
     }
 
     /// The tenant of `request`, or central.
@@ -62,8 +77,9 @@ impl Identification {
     ///
     /// * [`TenancyError::TenantNotFound`] (404): the host does not parse, no resolver matched, or
     ///   the tenant is `deleted` (indistinguishable from an unknown one).
-    /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning`,
-    ///   `failed` or `suspended`.
+    /// * [`TenancyError::TenantSuspended`] (403): the tenant is `suspended`.
+    /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning` or
+    ///   `failed`, or `suspended` with `TENANCY_SUSPENDED_STATUS=503`.
     /// * [`TenancyError::AmbiguousTenant`] (400): the request names its host ambiguously (a
     ///   repeated `Host` header, a `Host` that disagrees with the URI authority or HTTP/2
     ///   `:authority`, or more than one `X-Forwarded-Host` value), checked before anything
@@ -87,21 +103,12 @@ impl Identification {
             return Ok(Identified::Central);
         }
         match self.chain.resolve(request).await? {
-            Some(resolution) => gate(resolution.tenant),
+            Some(resolution) => {
+                gate(&resolution.tenant, self.suspended)?;
+                Ok(Identified::Tenant(Arc::new(resolution.tenant)))
+            }
             None => Err(TenancyError::TenantNotFound),
         }
-    }
-}
-
-/// The status gate: which tenants are served.
-fn gate(tenant: Tenant) -> Result<Identified, TenancyError> {
-    match tenant.status {
-        TenantStatus::Ready => Ok(Identified::Tenant(Arc::new(tenant))),
-        TenantStatus::Deleted => Err(TenancyError::TenantNotFound),
-        status @ (TenantStatus::Pending
-        | TenantStatus::Provisioning
-        | TenantStatus::Failed
-        | TenantStatus::Suspended) => Err(TenancyError::TenantUnavailable { status }),
     }
 }
 
@@ -276,19 +283,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn suspended_is_unavailable_with_its_status() {
+    async fn suspended_is_refused_as_suspended_by_default() {
         let outcome = identify(
             Behaviour::Tenant("acme", TenantStatus::Suspended),
             "acme.app.test",
         )
         .await;
         assert!(
-            matches!(
-                outcome,
-                Err(TenancyError::TenantUnavailable {
-                    status: TenantStatus::Suspended
-                })
-            ),
+            matches!(outcome, Err(TenancyError::TenantSuspended)),
             "{outcome:?}"
         );
     }

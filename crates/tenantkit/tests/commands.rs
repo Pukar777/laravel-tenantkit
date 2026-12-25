@@ -9,7 +9,7 @@ use laravel::Application;
 use laravel::testing::prelude::*;
 use tenantkit::{SqlTenantRepository, TenantId, TenantRepository, TenantStatus};
 
-use common::app::{create, file_has_table, ready_but_unmigrated, tenant_directory};
+use common::app::{builder, create, file_has_table, ready_but_unmigrated, tenant_directory};
 use common::db::{CENTRAL, migrated, seed_tenant};
 
 fn repo() -> SqlTenantRepository {
@@ -533,4 +533,127 @@ async fn tenants_provision_refuses_a_provisioning_tenant_without_force(app: Appl
     app.command("tenants:provision --retry-failed --force")
         .await
         .assert_failed();
+}
+
+fn create_destructive() -> Application {
+    builder()
+        .with_env("TENANCY_ALLOW_DESTRUCTIVE", "true")
+        .create()
+}
+
+#[laravel::test(app = create_destructive)]
+async fn tenants_suspend_activate_and_delete_report_and_exit(app: Application) {
+    migrated(&app).await;
+    for id in ["acme", "beta"] {
+        app.command(&format!("tenants:create {id} --domain {id}.example.test"))
+            .await
+            .assert_successful();
+    }
+    let dir = tenant_directory().await;
+
+    let suspended = app.command("tenants:suspend acme").await;
+    suspended.assert_successful();
+    assert!(everything(&suspended).contains("Tenant `acme` is suspended."));
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Suspended));
+    app.command("tenants:suspend acme")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("the tenant is `suspended`; it cannot become `suspended`");
+
+    let activated = app.command("tenants:activate acme").await;
+    activated.assert_successful();
+    let text = everything(&activated);
+    assert!(text.contains("Tenant `acme` is ready."), "{text}");
+    assert!(text.contains("tenants:migrate --tenant acme"), "{text}");
+    app.command("tenants:activate acme")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("the tenant is `ready`; it cannot become `ready`");
+    an_unknown_tenant_is_not_found(&app).await;
+
+    let kept = app.command("tenants:delete acme --confirm=acme").await;
+    kept.assert_successful();
+    assert!(everything(&kept).contains("Tenant `acme` is deleted. Its database was kept."));
+    assert!(dir.join("acme.sqlite").is_file());
+    app.command("tenants:delete acme --confirm=acme")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("cannot become `deleted`");
+    let dropped = app
+        .command("tenants:delete acme --confirm=acme --drop-database")
+        .await;
+    dropped.assert_successful();
+    assert!(everything(&dropped).contains("Tenant `acme` is deleted and its database is removed."));
+    assert!(!dir.join("acme.sqlite").exists());
+    assert_eq!(status_of("acme").await, Some(TenantStatus::Deleted));
+
+    a_failed_drop_prints_how_to_retry(&app, &dir).await;
+}
+
+async fn an_unknown_tenant_is_not_found(app: &Application) {
+    for line in ["tenants:suspend nobody", "tenants:activate nobody"] {
+        app.command(line)
+            .await
+            .assert_failed()
+            .assert_error_output_contains("not found");
+    }
+}
+
+/// A tenant directory that cannot be written makes the drop fail after the status is
+/// `deleted`. Only a process that file permissions bind can show this.
+#[cfg(unix)]
+async fn a_failed_drop_prints_how_to_retry(app: &Application, dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    set(0o500);
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        set(0o700);
+        return;
+    }
+
+    let failed = app
+        .command("tenants:delete beta --confirm=beta --drop-database")
+        .await;
+
+    set(0o700);
+    failed.assert_failed().assert_error_output_contains(
+        "Tenant `beta` is deleted, and this run did not drop its database; \
+         running tenants:delete beta --confirm=beta --drop-database again is safe",
+    );
+    assert_no_connection_detail(&everything(&failed));
+    assert_eq!(status_of("beta").await, Some(TenantStatus::Deleted));
+    assert!(dir.join("beta.sqlite").is_file());
+    app.command("tenants:delete beta --confirm=beta --drop-database")
+        .await
+        .assert_successful();
+    assert!(!dir.join("beta.sqlite").exists());
+}
+
+#[cfg(not(unix))]
+async fn a_failed_drop_prints_how_to_retry(_app: &Application, _dir: &std::path::Path) {}
+
+#[laravel::test(app = create)]
+async fn tenants_migrate_skips_a_suspended_tenant_and_migrates_the_rest(app: Application) {
+    migrated(&app).await;
+    for id in ["acme", "paused", "zeta"] {
+        ready_but_unmigrated(id, &[]).await;
+    }
+    app.command("tenants:suspend paused")
+        .await
+        .assert_successful();
+
+    let result = app.command("tenants:migrate").await;
+
+    result.assert_successful();
+    let text = everything(&result);
+    assert!(text.contains("paused: skipped (suspended)"), "{text}");
+    assert!(text.contains("Migrated 2 tenants"), "{text}");
+    let dir = tenant_directory().await;
+    for id in ["acme", "zeta"] {
+        assert!(file_has_table(&dir.join(format!("{id}.sqlite")), "projects").await);
+    }
+    assert!(
+        !file_has_table(&dir.join("paused.sqlite"), "projects").await,
+        "a suspended tenant was migrated"
+    );
 }

@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `BootInputs` has three new fields (`untrusted_resolvers`, `authorizer`, `authorize_trusted`) and `TenancyConfig` one (`allow_unauthorized_untrusted_resolvers_in_dev`), so code that builds either with a struct literal must set them.
 - **Breaking:** `TenancyError`, `BootCheckError` and `BootWarning` have new variants, which matters to a `match` without a wildcard arm.
 - When several resolvers name the same tenant, the chain keeps the record of the first trusted one.
+- **Breaking:** a `suspended` tenant is now answered with 403 (`TenancyError::TenantSuspended`, text `access refused`) instead of 503. To keep the old behaviour, set `TENANCY_SUSPENDED_STATUS=503`.
+- **Breaking:** `Provisioning::take_over` takes the number of attempts you saw (`ProvisioningState::attempts`) and ends in `Conflict` when the tenant has been claimed since.
+- **Breaking:** `TenancyConfig` has a new field, `suspended_status`, so code that builds it with a struct literal must set it.
+- `tenants:migrate` over every tenant prints `<id>: skipped (suspended)` for a suspended one, and reads each tenant again just before its migration.
+- `TenantRepository::find` and `find_by_domain` must return current data; the SQL repository reads them from the write connection.
 - **Breaking:** run `migrate` after you upgrade. A new central migration adds `provisioning_step`, `provisioning_token`, `provisioning_error` and `attempts` to `tenants`.
 - **Breaking:** an existing database is reused only when it carries the marker of its tenant row. A tenant of 0.1 left `failed` or `provisioning` with a database is refused until you adopt it by hand ("Provisioning" in `limits-and-operations.md`).
 - **Breaking:** `Provisioning::destroy` drops only a database whose marker matches. A database made by 0.1 has none and is refused until you mark it.
@@ -39,7 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `limits-and-operations.md` says what `forget`, eviction and replacement guarantee for kept handles, and what they do not.
 - `Provisioning::resume` and the command `tenants:provision <id>` / `--retry-failed` continue a `pending` or `failed` tenant from the step it stopped at. A tenant left in `provisioning` is taken over only on request: `Provisioning::take_over` or `tenants:provision <id> --force`. Two runs never both own a tenant.
 - `TenantSeeder`, registered with `TenancyServiceProvider::seeder` (or `Provisioning::with_seeder`).
-- Lifecycle events in `tenantkit::events`, dispatched after the central commit. This release dispatches `TenantCreated`, `DomainAdded`, `TenantProvisioned` and `TenantProvisioningFailed`.
+- `Lifecycle::suspend`, `activate` and `delete` (with a `DeleteConfirmation`), and the commands `tenants:suspend`, `tenants:activate` and `tenants:delete --confirm=<id> [--drop-database]`. A delete keeps the database unless asked to drop it; a deleted id is never used again.
+- `tenancy::run_active`: `tenancy::run` for jobs, scheduled tasks and commands, which reads the tenant again and refuses one that is not `ready`.
+- `TENANCY_SUSPENDED_STATUS` (403, the default, or 503), `SuspendedStatus`, and the boot check `SuspendedStatusInvalid`.
+- Lifecycle events in `tenantkit::events`, dispatched after the central commit. This release dispatches `TenantCreated`, `DomainAdded`, `TenantProvisioned`, `TenantProvisioningFailed`, `TenantSuspended`, `TenantActivated` and `TenantDeleted`.
 - Boot refuses a central or template connection whose write or read endpoint is a URL, for example from `DB_WRITE_URL`. Such an endpoint points somewhere tenantkit's target checks cannot see.
 - Boot refuses a separate central connection that tenantkit cannot inspect. For example, typed PostgreSQL options while tenantkit's `postgres` feature is off. Before, it was treated as a different database.
 - Header and path identification: `HeaderResolver` (`X-Tenant` by convention) and `PathResolver` (`/{tenant}/...`), behind an `Authorizer` that must allow the claim before the tenant's scope is entered. `TenancyServiceProvider` gains `header_resolver`, `path_resolver`, `authorizer` and `authorize_trusted_resolutions`. Such an application attaches `identify_tenant` to its tenant routes, after authentication; no global middleware is installed.

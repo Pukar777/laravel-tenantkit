@@ -20,6 +20,10 @@ use crate::util::BoxFuture;
 /// Every method can fail with [`TenancyError::Database`] when the central connection cannot be
 /// resolved, a query fails, or a stored value is not one this crate writes. The text of that
 /// error never contains a connection URL.
+///
+/// [`find`](Self::find) and [`find_by_domain`](Self::find_by_domain) decide who is served, so
+/// both must return **current** data: not a lagging replica, and not a cache that outlives a
+/// status change.
 pub trait TenantRepository: Send + Sync + 'static {
     /// The tenant with this id, whatever its status, or `None`.
     fn find<'a>(&'a self, id: &'a TenantId) -> BoxFuture<'a, Result<Option<Tenant>, TenancyError>>;

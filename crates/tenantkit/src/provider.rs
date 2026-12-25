@@ -28,14 +28,16 @@ use crate::boot::{BootInputs, BootWarning, is_dev_environment, run_boot_checks};
 use crate::bootstrap::Bootstrapper;
 use crate::carrier::ContextCarrier;
 use crate::commands::{
-    CreateTenantCommand, InstallSkillCommand, ListTenantsCommand, MigrateTenantsCommand,
-    ProvisionTenantCommand,
+    ActivateTenantCommand, CreateTenantCommand, DeleteTenantCommand, InstallSkillCommand,
+    ListTenantsCommand, MigrateTenantsCommand, ProvisionTenantCommand, SuspendTenantCommand,
 };
 use crate::config::TenancyConfig;
 use crate::database::DatabaseBootstrapper;
 use crate::domain::DomainName;
 use crate::error::{BootCheckError, TenancyError};
+use crate::gate::SuspendedStatus;
 use crate::identify::Identification;
+use crate::lifecycle::Lifecycle;
 use crate::middleware::identify_tenant;
 use crate::migrate::{MigrationLock, TenantMigrator};
 use crate::migrations::central_migrations;
@@ -63,9 +65,10 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 ///   per tenant by [`TenantMigrator`], and passing it to `with_migrations` too stops boot);
 /// * registers the services [`Tenancy`], [`ConnectionRegistry`], [`TemplateTargets`],
 ///   `dyn` [`TenantRepository`], `dyn` [`Provisioner`], `dyn` [`MigrationLock`], [`Provisioning`],
-///   [`TenantMigrator`], [`HostPolicy`] and [`Identification`];
+///   [`TenantMigrator`], [`Lifecycle`], [`HostPolicy`] and [`Identification`];
 /// * registers the commands `tenants:create`, `tenants:provision`, `tenants:list`,
-///   `tenants:migrate` and `tenants:install-skill`;
+///   `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and
+///   `tenants:install-skill`;
 /// * appends the [`identify_tenant`] global middleware unless `TENANCY_INSTALL_MIDDLEWARE=false`
 ///   or identification is gated (below);
 /// * runs the boot checks and stops boot with a named [`BootCheckError`] on an unsafe setup.
@@ -252,6 +255,9 @@ impl ServiceProvider for TenancyServiceProvider {
             .add::<ProvisionTenantCommand>()
             .add::<ListTenantsCommand>()
             .add::<MigrateTenantsCommand>()
+            .add::<SuspendTenantCommand>()
+            .add::<ActivateTenantCommand>()
+            .add::<DeleteTenantCommand>()
             .add::<InstallSkillCommand>();
         if installs_middleware(app.config()) && !self.gate.is_gated() {
             // Global middleware, appended so it runs after the framework's `TrustHosts`, which
@@ -287,6 +293,13 @@ fn tenancy_config(config: &Config) -> Result<&TenancyConfig, TenancyError> {
     config.get::<TenancyConfig>().ok_or_else(|| {
         TenancyError::Config("the tenancy configuration section is not set".to_owned())
     })
+}
+
+/// `TENANCY_SUSPENDED_STATUS`, which the boot check refuses first; no factory serves without it.
+fn suspended_status(config: &Config) -> Result<SuspendedStatus, TenancyError> {
+    Ok(SuspendedStatus::try_from(
+        tenancy_config(config)?.suspended_status,
+    )?)
 }
 
 /// The central connection name, from `TENANCY_CENTRAL_CONNECTION` or the database default.
@@ -460,7 +473,9 @@ fn register_tenancy_services(
                 Arc::new(ContextCarrier),
             ];
             chain.extend(extra);
-            Ok(Tenancy::new(central_name(app.config())?, chain))
+            let suspended = suspended_status(app.config())?;
+            let tenancy = Tenancy::new(central_name(app.config())?, chain);
+            Ok(tenancy.with_suspended_status(suspended))
         }
     });
     app.singleton_as::<dyn TenantRepository, _, _>(|app| async move {
@@ -495,6 +510,10 @@ fn register_provisioning(app: &mut Registrar, seeder: Option<Arc<dyn TenantSeede
             })
         }
     });
+    app.singleton(|app| async move {
+        let provisioning = app.resolve::<Provisioning>().await?;
+        Ok(Lifecycle::new(provisioning, central_name(app.config())?))
+    });
 }
 
 fn register_identification(app: &mut Registrar, gate: GateSettings) {
@@ -505,7 +524,8 @@ fn register_identification(app: &mut Registrar, gate: GateSettings) {
             let repository = app.resolve::<dyn TenantRepository>().await?;
             let hosts = app.resolve::<HostPolicy>().await?;
             let chain = gate.chain(repository, hosts.clone(), app.config())?;
-            Ok(Identification::new(chain, hosts))
+            let identification = Identification::new(chain, hosts);
+            Ok(identification.with_suspended_status(suspended_status(app.config())?))
         }
     });
 }

@@ -226,7 +226,10 @@ async fn an_empty_unmarked_database_left_by_a_crash_after_create_is_adopted_once
     probe.crash(provisioning.create(request("acme", &[]))).await;
     assert!(harness.path("acme").is_file());
 
-    provisioning.take_over(&id("acme")).await.unwrap();
+    provisioning
+        .take_over(&id("acme"), state_of(&harness, "acme").await.attempts)
+        .await
+        .unwrap();
     let marked = marker_rows(&harness.path("acme")).await;
     provisioning.resume(&id("acme")).await.unwrap();
 
@@ -268,7 +271,9 @@ async fn an_unmarked_non_empty_database_is_refused_after_a_recorded_intent(app: 
         on_file(&harness.path(name), statement).await;
         let before = tables(&harness.path(name)).await;
 
-        let outcome = provisioning.take_over(&id(name)).await;
+        let outcome = provisioning
+            .take_over(&id(name), state_of(&harness, name).await.attempts)
+            .await;
 
         assert!(
             matches!(outcome, Err(TenancyError::OrphanUnmarked)),
@@ -289,7 +294,9 @@ async fn a_database_that_cannot_be_read_is_never_adopted(app: Application) {
     let garbage = b"this is not a database file, and it is longer than one header".repeat(4);
     std::fs::write(harness.path("acme"), &garbage).unwrap();
 
-    let outcome = provisioning.take_over(&id("acme")).await;
+    let outcome = provisioning
+        .take_over(&id("acme"), state_of(&harness, "acme").await.attempts)
+        .await;
 
     assert!(
         matches!(outcome, Err(TenancyError::Database(_))),

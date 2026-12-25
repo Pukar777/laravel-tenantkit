@@ -23,8 +23,9 @@ use crate::error::TenancyError;
 /// | `suspended` | `ready`, `deleted` |
 /// | `deleted` | none (terminal) |
 ///
-/// Only `ready` tenants are served over HTTP: `deleted` is a 404 and every other status is a 503
-/// (see [`Identification::identify`](crate::Identification::identify)).
+/// Only `ready` tenants are served: `deleted` is a 404, `suspended` is a 403 (503 with
+/// `TENANCY_SUSPENDED_STATUS=503`) and every other status is a 503 (see
+/// [`Identification::identify`](crate::Identification::identify)).
 ///
 /// New statuses can be added in a minor release, so match with a wildcard arm. The wildcard is
 /// the safe default for a status you do not know: treat it as not serving.
