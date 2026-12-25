@@ -40,3 +40,11 @@ laravel-rust 0.5 serves only HTTP/1 (`laravel-rust-0.5.0/src/foundation/connecti
 - behind an HTTP/2 proxy, the app sees HTTP/1.1 from the proxy.
 
 Keep the check itself. Also, the testbed cannot bind port 55432 on this machine while another project's PostgreSQL holds it. The M2-02 wrapper remaps the port to 55433; consider making the testbed port configurable in M2-10.
+
+## Added 2026-12-25 (from M2-10)
+1. **The four-engine exit criterion is open** (M2-05 and M2-10b). The readiness report says so, and the owner decides whether 0.2.0 ships with PostgreSQL and SQLite only.
+2. The brief above still says laravel-rust 0.3 (`>=0.3, <0.4`). It is 0.5 (`>=0.5, <0.6`).
+3. Propose a CI job with a `redis:7` service that runs one `#[ignore]` lookup-cache test: fill the cache, lose an invalidation, rerun the command, check that the entry is gone. CI has no real-Redis test.
+4. The hand-adoption recipe ("Adopting a database by hand") was run on PostgreSQL in the testbed and works as written.
+5. Say in the header and path guide that a claim needs a shared host (`TENANCY_SHARED_HOSTS`) or a host that is not central, because a central host ignores claims. The M2-10 plan got this wrong, so readers will too.
+6. A command registered only through its macro inside a library crate can be dropped by the linker; the testbed registers it with `.with_commands`. Check whether the guides or the skill suggest otherwise.

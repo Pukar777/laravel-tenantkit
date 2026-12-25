@@ -243,7 +243,7 @@ An existing database is used only when its marker matches the row. An unmarked d
    ```
 4. Run `tenants:provision <id>` again.
 
-A `ready` tenant of 0.1 needs none of this to keep working: its database is opened as before, and `resume` leaves it alone. Only a drop (`tenants:delete --drop-database`, `destroy`) refuses it until it is marked. Its row has no token, so first give it one on the central database (`UPDATE tenants SET provisioning_token = '<40 random characters>' WHERE id = 'acme' AND provisioning_token IS NULL;`), then do step 3. A test runs these steps on SQLite, both for a `failed` tenant and for a `ready` one. They were not run on PostgreSQL.
+A `ready` tenant of 0.1 needs none of this to keep working: its database is opened as before, and `resume` leaves it alone. Only a drop (`tenants:delete --drop-database`, `destroy`) refuses it until it is marked. Its row has no token, so first give it one on the central database (`UPDATE tenants SET provisioning_token = '<40 random characters>' WHERE id = 'acme' AND provisioning_token IS NULL;`), then do step 3. A test runs these steps on SQLite, both for a `failed` tenant and for a `ready` one. On PostgreSQL the steps for a `failed` tenant were run too, in the testbed; those for a `ready` one were not.
 
 ### Seeding
 

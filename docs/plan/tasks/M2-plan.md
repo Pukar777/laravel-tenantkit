@@ -47,7 +47,8 @@ Inputs: `docs/plan/development-plan.md` §3 (M2), ADR-0001, ADR-0005, ADR-0006, 
 | M2-07 | [Path and Header resolvers, Authorizer, priorities](M2-07-untrusted-resolvers-authorizer.md) | Sonnet high | **Opus** | yes (SEC-09) | M2-01 |
 | M2-08 | [`tenant_only`/`central_only`, lookup cache](M2-08-route-middleware-lookup-cache.md) | Sonnet high | **Opus** | yes (resolvers) | M2-04, M2-07 |
 | M2-09 | [Custom domains: `domain_gate` and `trust_hosts`](M2-09-domain-gate.md) | Sonnet high | **Opus** | yes (host validation) | M2-08 |
-| M2-10 | [Testbed M2: engines matrix, SEC-09, SEC-10, failure injection](M2-10-testbed-m2.md) | Sonnet medium | Sonnet high | no | M2-02 … M2-09 |
+| M2-10 | [Testbed M2: engines matrix, SEC-09, SEC-10, failure injection](M2-10-testbed-m2.md) | Sonnet medium | Sonnet high | no | M2-02 … M2-09 (without M2-05) |
+| M2-10b | [Testbed M2 on MySQL and MariaDB, credential rotation](M2-10b-testbed-mysql-mariadb.md) | Sonnet medium | Sonnet high | no | M2-05, M2-10 |
 | M2-11 | [Docs, changelog, skill, v0.2.0 readiness](M2-11-docs-release-readiness.md) | Sonnet medium | Sonnet high | no | M2-10 |
 
 M2-03, M2-04 and M2-07 can each run in parallel in their own worktree once M2-01 is committed (private `CARGO_TARGET_DIR` for each). They touch different modules. M2-04 and M2-06 both edit `provision/` and the repository, so they run one after the other.
@@ -58,7 +59,7 @@ M2-03, M2-04 and M2-07 can each run in parallel in their own worktree once M2-01
 |---|---|---|
 | SEC-09 | M2-07, M2-08, M2-09 | package: `tests/untrusted_identification.rs`; testbed: M2-10 |
 | SEC-10 | M2-06 | package: `tests/lifecycle.rs`; testbed: HTTP, job, scheduled task and command (M2-10) |
-| SEC-11 (re-run with real per-tenant credentials) | M2-03, M2-05 | package: `tests/registry.rs`; testbed: credential rotation (M2-10) |
+| SEC-11 (re-run with real per-tenant credentials) | M2-03, M2-05 | package: `tests/registry.rs`; testbed: credential rotation (M2-10b) |
 | INV-3 (unsafe config stops boot) | M2-01, M2-07, M2-09 | `boot/tests.rs` |
 | Failure injection (exit) | M2-04, M2-05 | package: `tests/provisioning.rs`; testbed: M2-10 |
 
