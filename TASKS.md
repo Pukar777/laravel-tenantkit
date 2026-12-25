@@ -57,7 +57,7 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 - [x] M2-06b `destroy` never drops a tenant that is not deleted
 - [x] M2-07 Path and Header resolvers, Authorizer (SEC-09)
 - [x] M2-08 tenant_only / central_only, lookup cache
-- [ ] M2-09 Custom domains: domain_gate and trust_hosts
+- [x] M2-09 Custom domains: domain_gate and trust_hosts
 - [ ] M2-10 Testbed M2: engine matrix, SEC-09, SEC-10, failure injection
 - [ ] M2-11 Docs, changelog, skill, v0.2.0 readiness
 

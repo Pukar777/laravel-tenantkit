@@ -9,7 +9,7 @@ Inputs: `docs/plan/development-plan.md` §3 (M2), ADR-0001, ADR-0005, ADR-0006, 
 
 1. tenantkit on **laravel-rust 0.5** (`>=0.5, <0.6`), the newest release when M2-01 ran (retargeted from 0.3 on 2026-12-23).
 2. `Path` and `Header` resolvers, which are untrusted and pass through an `Authorizer` gate. The resolver chain gets explicit priorities. The `tenant_only` and `central_only` route middleware enforce the central/tenant split. A lookup cache in the central cache store is invalidated on every tenant or domain change (ADR-0006).
-3. Custom domains in production: the provider installs `trust_hosts(["*"])` and **prepends** `domain_gate`, and a boot check proves the gate is first (ADR-0006, host gate).
+3. Custom domains in production: with `custom_domains()` the provider installs `trust_hosts(["*"])` and **prepends** `domain_gate` in one step, and identification refuses a request that skipped the gate (reworded in M2-09: 0.5 shows no provider the middleware stack, so no boot check can prove the order; opt-in differs from ADR-0006, whose new wording is proposed in the M2-09 brief).
 4. MySQL and MariaDB provisioners, and optional per-tenant database users.
 5. A provisioning state machine with idempotent, retryable steps, so a tenant stuck in `provisioning` or `failed` can be recovered. `Provisioning::create` refuses an orphan database that is already migrated.
 6. Lifecycle: events, suspend, activate, and delete with a `confirm` safeguard. One status gate serves HTTP, tenant commands and the job/task entry point (SEC-10).

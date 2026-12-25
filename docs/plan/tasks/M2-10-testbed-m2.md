@@ -47,3 +47,7 @@ Shared-database strategies (M3), automatic job binding (M4), commits.
 ## Added 2026-12-25 (from M2-08)
 1. Run the testbed once with the lookup cache on and a real Redis: suspend, activate, domain removal, and Redis stopped and paused. CI has no real-Redis test yet; propose one.
 2. Path tenants work only on routes under `/{tenant}`, and `identify_tenant` must then be route middleware. Mark every testbed route with `tenant_only` or `central_only` and add the route-walking test from `limits-and-operations.md`.
+
+## Added 2026-12-25 (from M2-09)
+1. Run the testbed with `custom_domains()` in production mode, behind a proxy with `trust_proxies`, over real sockets: add a domain without a restart, remove it, forge `X-Forwarded-Host`, and send an unknown host.
+2. Optional, low: on PostgreSQL, `add_domain` or `remove_domain` that overlaps an uncommitted delete behaves as if it ran before the delete. The result is consistent; a row lock would remove the overlap.
