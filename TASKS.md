@@ -54,6 +54,7 @@ Results: [spike-results.md](docs/research/spike-results.md). The executor was pa
 - [x] M2-04 Provisioning state machine, orphan refusal, events
 - [ ] M2-05 MySQL and MariaDB provisioners, per-tenant users
 - [x] M2-06 Suspend, activate, delete, the status gate (SEC-10)
+- [x] M2-06b `destroy` never drops a tenant that is not deleted
 - [x] M2-07 Path and Header resolvers, Authorizer (SEC-09)
 - [ ] M2-08 tenant_only / central_only, lookup cache
 - [ ] M2-09 Custom domains: domain_gate and trust_hosts

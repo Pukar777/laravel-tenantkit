@@ -224,7 +224,7 @@ The check is made when work **starts**.
 - A drop inside a transaction on the central connection is refused: a rollback would bring the row back without its database. On SQLite do not call `Lifecycle` inside a central transaction of your own at all (see the queue above).
 - Enable the drop for the one run only: set `TENANCY_ALLOW_DESTRUCTIVE=true` in the environment of the single process that drops, never in a committed env file, a test setup or a script. The confirmation and the variable guard against a slip; they do not authenticate anybody.
 - Rare leftovers, to check by hand: a run that was taken over and is still alive can create an empty, unmarked database after the drop; a SQLite drop that failed half way can leave `<id>.sqlite-wal` or `-shm`, which a retry does not remove; a `tenants:migrate` that is running while its tenant is deleted fails.
-- `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant. It drops a database only while the tenant's row is `deleted`. For an id without a row it marks, announces and drops nothing, also when the id is created while the call runs; with no database either, it returns `Ok`.
+- `Provisioning::destroy` is the drop half of this, for code that already uses it. It needs `TENANCY_ALLOW_DESTRUCTIVE=true` and a `DropConfirmation::for_tenant(&id)`, and also accepts a `pending` tenant. It drops a database only while the tenant's row is `deleted` (the call marks it `deleted` first). For an id without a row it marks, announces and drops nothing, also when the id is created while the call runs; with no database either, it returns `Ok`.
 
 ## Migrations
 
