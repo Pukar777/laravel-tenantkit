@@ -109,8 +109,8 @@ impl ResolverChain {
     }
 
     /// The tenant of `request`, per the mode, **authorized** where it has to be. Its status is
-    /// the caller's to judge, except that a `deleted` tenant that needs authorization is
-    /// `Ok(None)` without asking.
+    /// the caller's to judge, except for a `deleted` tenant: one that an untrusted resolver
+    /// named counts as no match, and one that needs authorization is `Ok(None)` without asking.
     ///
     /// The authorizer runs in the context of the caller:
     /// [`identify_tenant`](crate::identify_tenant) calls this in central context.
@@ -137,6 +137,11 @@ impl ResolverChain {
             let Some(resolution) = entry.resolver.resolve(request).await? else {
                 continue;
             };
+            // A deleted tenant that a client claims is an unknown id: it cannot disagree with
+            // another source either.
+            if !entry.trusted && is_deleted(&resolution.tenant) {
+                continue;
+            }
             matches.push(Matched {
                 resolution,
                 trusted: entry.trusted,

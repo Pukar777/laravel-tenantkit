@@ -69,6 +69,10 @@ name = "untrusted_identification"
 required-features = ["sqlite"]
 
 [[test]]
+name = "route_middleware"
+required-features = ["sqlite"]
+
+[[test]]
 name = "provider"
 required-features = ["sqlite"]
 

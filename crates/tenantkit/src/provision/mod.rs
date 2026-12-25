@@ -441,12 +441,16 @@ impl Provisioning {
     /// [`TenancyError::Provisioning`] when destructive operations are disabled or `confirm` was
     /// made for another tenant, [`TenancyError::Registry`] when the tenant's target is refused
     /// (it would reach the central database), [`TenancyError::Conflict`] when the tenant is
-    /// being provisioned (or a run claimed it while its storage was proven), its row changed
-    /// concurrently or is gone although its storage was proven, or the row is not `deleted`
-    /// right before the drop,
+    /// being provisioned (or a run claimed it while a proof that then **failed** was reading),
+    /// its row changed concurrently or is gone although its storage was proven, or the row is not
+    /// `deleted` right before the drop,
     /// [`TenancyError::OrphanUnmarked`] or [`TenancyError::OrphanForeign`] when the database is
     /// not proven to be this tenant's, and the marker's or the provisioner's error otherwise.
     /// Nothing is dropped when any check fails.
+    ///
+    /// A run that claims the tenant while the first proof **passes** is left to the row read just
+    /// after: a run still in flight then is a `Conflict`, but a run that also finished in that
+    /// time leaves a `ready` tenant, which this confirmed drop removes.
     pub async fn destroy(
         &self,
         tenant: &Tenant,
@@ -523,8 +527,9 @@ impl Provisioning {
 
     /// Whether the tenant has storage, after proving that the storage is this tenant record's.
     /// With `only`, the row the token is read from must also be in that status. A tenant a
-    /// provisioning run owns, or has claimed during the proof, is [`TenancyError::Conflict`],
-    /// and its pool is left alone.
+    /// provisioning run owns is [`TenancyError::Conflict`], and so is a proof that **fails**
+    /// while a run has claimed the tenant meanwhile; the pool of a run is left alone. A proof
+    /// that passes does not read the row again: the caller decides what it then says.
     async fn owned_storage(
         &self,
         tenant: &Tenant,

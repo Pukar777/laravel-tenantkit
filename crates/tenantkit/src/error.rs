@@ -24,6 +24,14 @@ pub enum TenancyError {
     )]
     NoTenant,
 
+    /// The `PathResolver` was asked about a request with no matched route (500): a programming
+    /// error. `identify_tenant` was installed as global middleware, or the resolver was called by
+    /// hand.
+    #[error(
+        "the path resolver found no matched route; with a path resolver, identify_tenant must be route middleware, not global middleware"
+    )]
+    PathWithoutRoute,
+
     /// A string is not a valid [`TenantId`](crate::TenantId) (422). `reason` is a fixed text; the
     /// rejected input is never included.
     #[error("invalid tenant id: {reason}")]
@@ -307,7 +315,7 @@ pub enum BootCheckError {
 
     /// The identification middleware is installed but a service it needs cannot be built.
     #[error(
-        "the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, \"Boot errors\")"
+        "the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, \"Boot errors\")"
     )]
     MiddlewareServiceUnavailable {
         /// Name of the service that could not be built.
@@ -372,6 +380,7 @@ mod tests {
             (TenancyError::Registry(String::new()), 500),
             (TenancyError::Unsupported(String::new()), 500),
             (TenancyError::Config(String::new()), 500),
+            (TenancyError::PathWithoutRoute, 500),
             (TenancyError::Boot(boot()), 500),
         ];
         for (error, expected) in cases {
@@ -562,7 +571,11 @@ mod tests {
             ),
             (
                 BootCheckError::MiddlewareServiceUnavailable { service: "svc" },
-                &["TENANCY_CENTRAL_DOMAINS", "configuration.md"],
+                &[
+                    "TENANCY_CENTRAL_DOMAINS",
+                    "header resolver name",
+                    "configuration.md",
+                ],
             ),
             (
                 BootCheckError::AuthorizerMissing {

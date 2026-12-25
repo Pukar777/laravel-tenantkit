@@ -36,7 +36,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 - Gated applications (below) have no global identification: only a route with `.middleware((Authenticate, identify_tenant))` has a tenant. Every other route runs on the central database.
 - Writes use the framework's query methods: `db::query!(..).insert()`, `.insert_returning_id()`, `.update()`, `.delete()` or `.statement()`. There is no `.execute()`.
 - Get the tenant with `tenantkit::tenancy::current()?`. It is an error (500 `NoTenant`) on a central host, outside a scope and inside `central`. It never returns a default tenant.
-- A route that must serve only central hosts starts with `laravel::abort_unless(tenantkit::tenancy::is_central(), 404)?;`. There is no central-only route middleware in 0.1.
+- Mark routes with the route middleware `tenantkit::tenant_only` and `tenantkit::central_only`: each answers 404 outside its scope. Neither identifies anything, so `identify_tenant` runs before them. Host only: `.middleware(tenant_only)` or `.middleware(central_only)`. Gated: `.middleware((Authenticate, identify_tenant, tenant_only))` or `.middleware((identify_tenant, central_only))`. `(tenant_only, identify_tenant)` is always 404. A route with neither runs wherever it is reached, and tenantkit cannot detect a route you forgot: write a test that walks `app.routes()` ("Route middleware" in `limits-and-operations.md`).
 - Outside a request (command, script, test), enter a tenant with `tenantkit::tenancy::run(Arc::new(tenant), async { .. }).await??`. The first `?` is entering the tenant, the second is your future. `run` does not check the tenant's status; in a command, a scheduled task or a job use `tenantkit::tenancy::run_active(&tenant, async { .. }).await??`, which reads the tenant again and refuses one that is not `ready`.
 - Central work from tenant code: `tenantkit::tenancy::central(async { .. }).await??`.
 - Spawn tenant work with `tenantkit::tenancy::spawn`. It keeps the caller's tenant. A raw `tokio::spawn` loses the tenant.
@@ -45,7 +45,7 @@ Follow `quickstart.md` steps 1 to 5 and step 7. The list below has the same cont
 - Never keep tenant data in a `static`, `OnceLock`, `thread_local!` or process-wide cache. Cache keys are shared by all tenants: prefix them with the tenant id or do not cache tenant data.
 - Never read the tenant from `laravel::context`. Use `tenancy::current()`.
 
-A tenant-only handler and a central-only handler (`quickstart.md` steps 8 and 9 show the same patterns):
+A tenant-only handler and a central-only handler (`quickstart.md` steps 8 and 9 show the same patterns). The checks inside them work with or without the route middleware:
 
 ```rust
 use laravel::db;
@@ -97,7 +97,7 @@ A boot error stops the app; every command exits 1 and prints `booting ... failed
 | `CentralDomainsMissing` | no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself) | Set `TENANCY_CENTRAL_DOMAINS`. Do not set `TENANCY_INSTALL_MIDDLEWARE=false`. |
 | `AuthorizerMissing` | no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one) | Write an `Authorizer` that checks membership and register it with `.authorizer(..)`. Never set the dev variable to make boot pass. |
 | `SuspendedStatusInvalid` | TENANCY_SUSPENDED_STATUS must be 403 or 503; set it to one of the two, or leave it unset for 403 | Set it to `403` or `503`, or remove it. |
-| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. |
+| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, "Boot errors") | Read the log line above it. Entries are bare host names: no port, scheme or wildcard. A header resolver name must be a valid HTTP header name. |
 
 ## 5. HTTP outcomes
 
@@ -106,7 +106,7 @@ By default the tenant comes from the request host only. Never read a tenant from
 ```rust,ignore
 TenancyServiceProvider::new(tenant_migrations())
     .header_resolver("x-tenant", 10)
-    .path_resolver(20)
+    .path_resolver(20) // read only on routes under `/{tenant}`
     .authorizer(Arc::new(Members)) // returns Allow only for a member of `tenant`
 ```
 
@@ -114,6 +114,7 @@ This makes the application **gated**:
 
 - The provider installs no global middleware. Put `.middleware((Authenticate, identify_tenant))`, authentication first, on **every** tenant route, host-identified ones included. A route you forget has no tenant and reads the central database.
 - A central host never resolves a tenant, from a header or a path either.
+- The path resolver reads a tenant only on a route whose pattern starts with `/{tenant}` (`prefix("/{tenant}")`), never on `/api/{tenant}/..`, `{account}` or the root fallback. API routes get the `/api` prefix by default. With a path resolver, never install `identify_tenant` as global middleware: it is a 500 (`PathWithoutRoute`).
 - Handlers call `tenancy::current()?`; never use the `{tenant}` route parameter as the tenant.
 - A signed-in non-member gets 403, an unknown id 404, so ids can be probed.
 - Test each tenant route with a member (200), a non-member (403) and a guest (401). Log in through the real guard at least once: `acting_as` alone hides a wrong middleware order.
@@ -122,10 +123,10 @@ This makes the application **gated**:
 |---|---|---|
 | 401 | A header or path named a tenant and nobody is signed in. | Sign in. Put authentication before `identify_tenant`. |
 | 403 | The authorizer denied the signed-in user for this tenant, or the tenant is `suspended` ("access refused"). | Check the membership data and `tenants:list`. Never loosen the authorizer to make it pass. Activate a suspended tenant only when the user asks. |
-| 404 | Unknown host, unknown subdomain, unknown claimed id or deleted tenant. All look the same. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`. Do not touch the middleware. |
+| 404 | Unknown host, unknown subdomain, unknown claimed id or deleted tenant. All look the same. Also `tenant_only` or `central_only` refusing, and a path tenant on a route not under `/{tenant}`. | Compare the host with `tenants:list` and `TENANCY_CENTRAL_DOMAINS`, and the route with its middleware and pattern. A log line `tenant_only ran without identify_tenant before it` means `identify_tenant` is missing from the route or comes after it. Never remove the middleware to get rid of a 404. |
 | 503 | The tenant exists but is not `ready` (also a `suspended` one with `TENANCY_SUSPENDED_STATUS=503`). | `tenants:list`. For `failed` or `pending`: `tenants:provision <id>`. For `provisioning`: `resume` and `tenants:provision <id>` refuse it; see "Provisioning" in `limits-and-operations.md` before you use `--force` or `take_over`. |
 | 400 | The host is stated two ways, the tenant header is sent twice, or the resolvers disagree (host, header, path name different tenants). In production also a custom domain missing from `trust_hosts([...])` (the framework's `TrustHosts` runs first). | Fix the client or proxy ("Behind a proxy" in `limits-and-operations.md`), or add the custom domain to `trust_hosts` by name ("Trusted hosts"). Never `"*"`. |
-| 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), or the tenant registry is down (never served as central). | Check `is_central()` for the route. Do not catch the error. |
+| 500 | `NoTenant` (tenant-only code ran on a central host or outside a scope), `PathWithoutRoute` (`identify_tenant` is global middleware beside a path resolver), or the tenant registry is down (never served as central). | Check `is_central()` for the route, or make `identify_tenant` route middleware. Do not catch the error. |
 
 ## 6. Testing
 
@@ -183,7 +184,7 @@ async fn a_tenant_never_reads_another_tenants_rows(app: Application) {
 }
 ```
 
-Write this isolation test for every tenant-scoped route before you say the work is done; the handler must call `tenantkit::tenancy::current()?` so the central-host line holds. Outside HTTP, enter a tenant with `tenancy::run_active`: take the tenant from `Inject<dyn TenantRepository>` in a command, or from `app.resolve::<dyn TenantRepository>().await` in a test.
+Write this isolation test for every tenant-scoped route before you say the work is done; the handler must call `tenantkit::tenancy::current()?` so the central-host line holds. On a route with `tenant_only` the central host gets 404: assert that instead of 500. Outside HTTP, enter a tenant with `tenancy::run_active`: take the tenant from `Inject<dyn TenantRepository>` in a command, or from `app.resolve::<dyn TenantRepository>().await` in a test.
 
 ## 7. Never do
 

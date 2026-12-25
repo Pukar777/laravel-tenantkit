@@ -43,8 +43,9 @@ pub enum Identified {
 /// ignored: the request is central.
 ///
 /// What it does not do: it identifies no token, and it does not know whether a route should be
-/// central or tenant: 0.1 has no route-level central or tenant middleware, so a central route
-/// reached on a tenant host runs in that tenant's scope.
+/// central or tenant. Mark a route with [`central_only`](crate::central_only) or
+/// [`tenant_only`](crate::tenant_only) for that; a route with neither, reached on a tenant host,
+/// runs in that tenant's scope.
 #[derive(Debug)]
 pub struct Identification {
     chain: ResolverChain,

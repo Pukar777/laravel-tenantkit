@@ -39,7 +39,7 @@ By default the tenant comes from the request host, which the framework and your 
 ```rust,ignore
 TenancyServiceProvider::new(tenant_migrations())
     .header_resolver("x-tenant", 10)   // priority; the host resolvers have 0
-    .path_resolver(20)                 // the first segment: /{tenant}/...
+    .path_resolver(20)                 // routes under /{tenant}: the first segment
     .authorizer(Arc::new(Members))     // required
 ```
 
@@ -81,12 +81,16 @@ route
     .prefix("/{tenant}")
     .middleware((Authenticate, identify_tenant))
     .group(|route| {
-        route.get("/projects", projects);
+        route.get("/projects", projects).middleware(tenant_only);
     });
+route.get("/plans", plans).middleware((identify_tenant, central_only));
 ```
 
 - This holds for host-identified tenants too. Adding a header or path resolver to a host-only application turns the global middleware off, so every existing tenant route needs the route middleware.
 - **A route without `identify_tenant` has no tenant.** Its default connection is the central database, and an unknown host is not a 404 there. Start tenant handlers with `tenancy::current()?`, so such a route fails instead of reading central tables.
+- **The path is read only on a route whose pattern starts with `/{tenant}`**, such as `prefix("/{tenant}")`, its group fallback included. `/api/{tenant}/..` is not read (API routes get the `/api` prefix by default), and neither are `{account}`, `{tenant?}` or the root fallback. A path tenant declared any other way is not resolved, and a tenant whose id equals a route segment claims nothing on that route.
+- **With a path resolver, `identify_tenant` must be route middleware.** Installed as global middleware it runs before routing, so every request for a non-central host is a 500 (`PathWithoutRoute`).
+- `tenant_only` and `central_only` are optional route middleware that answer 404 outside their scope. They go after `identify_tenant`; see "Route middleware" in [limits-and-operations.md](limits-and-operations.md).
 - The authorizer runs in the central scope, before the tenant's scope is entered. It is asked on every request; nothing is cached.
 - It is **not** asked for a tenant that the host named (also when a header or path names the same one). Add `.authorize_trusted_resolutions()` to ask for those too, which gates the application even without a header or path resolver.
 - With `ResolverChain` built by hand, use `ResolverChain::builder()`; `ResolverChain::try_new` still takes only trusted resolvers.
@@ -183,7 +187,7 @@ The checks run in the order of this table. No error text contains a connection U
 | `CentralDomainsMissing` | no central domain is configured; set TENANCY_CENTRAL_DOMAINS to the comma-separated hosts that serve the central application (TENANCY_INSTALL_MIDDLEWARE=false is only for an application that identifies tenants itself) | The middleware is installed but no host could be central. Set `TENANCY_CENTRAL_DOMAINS`. |
 | `AuthorizerMissing` | no authorizer is configured, but identification needs one (untrusted resolvers: {resolvers:?}; it is also needed by authorize_trusted_resolutions); register one with TenancyServiceProvider::authorizer (only in the local and testing environments, TENANCY_ALLOW_UNAUTHORIZED_UNTRUSTED_RESOLVERS_IN_DEV=true lets untrusted resolvers run without one) | A header or path resolver, or `authorize_trusted_resolutions`, is configured without an authorizer. Register one with `.authorizer(..)`. |
 | `SuspendedStatusInvalid` | TENANCY_SUSPENDED_STATUS must be 403 or 503; set it to one of the two, or leave it unset for 403 | The variable is another number. A value that is not a number stops startup earlier, in the framework's own configuration check. |
-| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual cause is an invalid TENANCY_CENTRAL_DOMAINS entry (see configuration.md, "Boot errors") | A service the middleware needs failed to build. The cause is in the error log line just above, with credentials and SQL removed. The usual cause is an invalid `TENANCY_CENTRAL_DOMAINS` entry. |
+| `MiddlewareServiceUnavailable` | the identification middleware needs the `{service}` service, which could not be built; the cause is in the error log line just before this one, and the usual causes are an invalid TENANCY_CENTRAL_DOMAINS entry and, with header identification, an invalid header resolver name (see configuration.md, "Boot errors") | A service the middleware needs failed to build. The cause is in the error log line just above, with credentials and SQL removed. The usual cause is an invalid `TENANCY_CENTRAL_DOMAINS` entry. In a gated application, also check the name given to `header_resolver`: it must be a valid HTTP header name. |
 
 `{found:?}` prints `None` when the variable is unset. The queue, cache and session variables must equal the central connection's name; the name is not checked against anything else.
 

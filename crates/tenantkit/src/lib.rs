@@ -179,7 +179,7 @@ pub use error::{BootCheckError, TenancyError};
 pub use gate::SuspendedStatus;
 pub use id::TenantId;
 pub use identify::{Identification, Identified};
-pub use middleware::identify_tenant;
+pub use middleware::{central_only, identify_tenant, tenant_only};
 pub use resolve::{
     ChainMode, HostPolicy, Resolution, Resolver, ResolverChain, ResolverChainBuilder,
     normalize_host,

@@ -308,7 +308,14 @@ curl -i -H "Host: app.test" http://127.0.0.1:8000/api/projects
 HTTP/1.1 500 Internal Server Error
 ```
 
-The handler called `current()`, there was no tenant, and `NoTenant` is a 500 on purpose. A central route that must not run on a tenant host checks `is_central()` itself. The TaskBoard's signup route does:
+The handler called `current()`, there was no tenant, and `NoTenant` is a 500 on purpose. To answer 404 instead, attach `tenantkit::tenant_only` to a tenant route and `tenantkit::central_only` to a central one:
+
+```rust,ignore
+route.get("/projects", handlers::list_projects).middleware(tenant_only);
+route.post("/signup", handlers::signup).middleware(central_only);
+```
+
+A route with neither keeps the behaviour shown above. See "Route middleware" in [limits-and-operations.md](limits-and-operations.md) for the order with `identify_tenant` and for a test that finds unmarked routes. A handler can also check `is_central()` itself, as the TaskBoard's signup route does:
 
 Source: `app/src/taskboard/handlers.rs`, lines 113-117.
 

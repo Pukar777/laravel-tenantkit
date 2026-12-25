@@ -42,20 +42,73 @@ It does **not** isolate anything else yet:
 - A request that names its host ambiguously is **400** (`AmbiguousTenant`), before any lookup. See "Behind a proxy".
 - A central host runs your central application: `tenancy::is_central()` is true, `tenancy::current()` is an error.
 - A handler that needs a tenant and is reached on a central host gets `NoTenant`, which is a **500**. This is deliberate. It is a bug in the application (a tenant-only route served on a central host), not a user error, and a 404 would hide it. tenantkit never falls back to a default tenant or to the central database.
-- Route-level central-only and tenant-only middleware does not exist in 0.1, so a route cannot be marked central-only or tenant-only. A central route reached on a tenant host runs in that tenant's scope. If a route must serve only central hosts, check `is_central()` in the handler and abort, as the TaskBoard signup handler does.
+- Mark routes with the `tenant_only` and `central_only` route middleware (see "Route middleware" below). A route with neither keeps the default behaviour: a central route reached on a tenant host runs in that tenant's scope, and a tenant route reached on a central host runs in the central scope.
 - A tenant id that contains an underscore cannot be a host label, so it is reachable only through its own domains. `tenants:create` warns about it, but only when the middleware is installed and `TENANCY_CENTRAL_DOMAINS` is set.
+
+### Route middleware
+
+`tenant_only` answers 404 unless a tenant scope is active. `central_only` answers 404 unless the request is central (`tenancy::is_central()`). Both only read the scope: they identify nothing, so `identify_tenant` must run **before** them.
+
+```rust,ignore
+use tenantkit::{central_only, identify_tenant, tenant_only};
+
+// Host identification only: the provider installs `identify_tenant` as global middleware.
+route.get("/projects", projects).middleware(tenant_only);
+route.get("/signup", signup).middleware(central_only);
+
+// Gated (a header or path resolver, or authorized host resolutions): all of it on the route.
+route.get("/reports", reports).middleware((Authenticate, identify_tenant, tenant_only));
+route.get("/plans", plans).middleware((identify_tenant, central_only));
+route
+    .prefix("/{tenant}")
+    .middleware((Authenticate, identify_tenant))
+    .group(|route| {
+        route.get("/projects", projects).middleware(tenant_only);
+    });
+```
+
+- Group middleware runs before route middleware, so the last form works. `(tenant_only, identify_tenant)` is a 404 for every request.
+- With no scope at all (no `identify_tenant` before it) both refuse and log `tenant_only ran without identify_tenant before it` (or `central_only ..`) at `error`.
+- **A route with neither keeps the behaviour it had.** Host only: a central host reaches a tenant route in the central scope, and a tenant host reaches a central route in the tenant's scope. Gated, without `identify_tenant`: no scope, on the central database.
+- **tenantkit cannot find a route you forgot to mark.** It does not know which routes are meant to be tenant routes, and a provider cannot read the route table at boot. Write a test that walks the table, with the routes that may run anywhere in an allow-list:
+
+```rust,ignore
+#[laravel::test(app = create)]
+async fn every_route_says_where_it_may_run(app: Application) {
+    app.boot().await.unwrap();
+    // Routes that may run anywhere: your own, and those the framework adds. `/_workflow/resume`
+    // is in every app, `/api/{fallback}` comes with API routes.
+    let anywhere = ["/api/{fallback}", "/_workflow/resume"];
+    for route in app.routes().iter() {
+        let marked = route.middleware.iter().any(|name| {
+            name.ends_with("::tenant_only") || name.ends_with("::central_only")
+        });
+        assert!(
+            marked || anywhere.contains(&route.uri.as_str()),
+            "{} has neither tenant_only nor central_only",
+            route.uri
+        );
+    }
+}
+```
+
+The failure message names a route that is missing from the list. Decide on each one before you add it: `/broadcasting/auth`, which `.channels(..)` registers, runs in the tenant's scope on a tenant host, and so does your own root fallback.
+
+The test shows that a route carries one of the two, not that it is the right one or that `identify_tenant` comes first. Request each route from a central host and from a tenant host too.
 
 ### Header and path claims
 
 The setup is in `configuration.md`, "Header and path identification". Know these limits:
 
 - **A central host never resolves a tenant**, from a header or a path either. `https://app.example.com/acme/...` does not work when `app.example.com` is in `TENANCY_CENTRAL_DOMAINS`: the request is central. Serve path or header tenants from another host, such as `api.example.com`.
-- **A gated route that forgets `identify_tenant` runs with no tenant**, on the central database. tenantkit cannot detect it. There is no `tenant_only` route middleware yet, so start every tenant handler with `tenancy::current()?` and test each route with a claim for another tenant.
+- **A gated route that forgets `identify_tenant` runs with no tenant**, on the central database. tenantkit cannot detect it. Add `tenant_only` after `identify_tenant` (see "Route middleware"), so the route answers 404 instead, start every tenant handler with `tenancy::current()?` and test each route with a claim for another tenant.
 - **Put authentication before `identify_tenant`.** It loads the user from the central database before the tenant's scope is entered. Without a session and without a request guard, `request.user()` in the authorizer is a 500.
-- **Tenant ids can be probed.** A signed-in user who is not a member gets 403 for a tenant that exists and 404 for an id that does not (or for a deleted tenant). With no authentication in front, a guest learns the same from 401 and 404. On a tenant's host, naming another tenant in the header or path is a 400 when that tenant exists (deleted ones too) and is ignored when it does not, which shows the same thing. If ids are secret, do not use guessable ones.
+- **Tenant ids can be probed.** A signed-in user who is not a member gets 403 for a tenant that exists and 404 for an id that does not (or for a deleted tenant). With no authentication in front, a guest learns the same from 401 and 404. On a tenant's host, naming another tenant in the header or path is a 400 when that tenant exists and is ignored when it does not or is deleted, which shows the same thing. The host of a deleted tenant can be told from an unknown host in the same way: a claim for another existing tenant is a 400 there. If ids are secret, do not use guessable ones.
 - A non-member of a suspended tenant gets the same 403 as for a ready one; only a member gets the suspended answer (403 "access refused", or 503).
 - **Read the tenant from `tenancy::current()`, never from the `{tenant}` route parameter.** The two can differ: the path resolver does not percent-decode, and a segment that names no tenant leaves the host or the header to decide.
-- The path resolver reads the **first segment of every identified request**. A tenant whose id equals one of your top-level route names (`api`, `projects`) claims those paths: on another tenant's host they become a 400. Do not give tenants such ids.
+- **The path resolver reads the first segment only on a route whose pattern starts with `/{tenant}`.** Declare tenant path routes with exactly that: `prefix("/{tenant}")` or `prefix("{tenant}")`. `/api/{tenant}/..` is not read, and neither are `{account}`, `{tenant?}`, `{tenant:slug}` or `{*tenant}`. So a tenant whose id equals a route segment (`login`, `projects`) claims nothing on `/login`. API routes get the `/api` prefix by default, so a path tenant there is not read.
+- A fallback counts by its pattern: the root `route.fallback(..)` is not read, a fallback inside the `/{tenant}` group is.
+- **With a path resolver, `identify_tenant` must be route middleware.** Where no route has matched yet, as in global middleware, the resolver fails the request with a 500 (`PathWithoutRoute`) rather than ignore the path.
 - Two `X-Tenant` lines are a 400, even with the same value. A header or path that names another tenant than the host is a 400 before anyone is asked.
 - The authorizer protects the tenant's database only. Sessions, cache and queues are not isolated per tenant, and a web `POST` still needs CSRF protection.
 

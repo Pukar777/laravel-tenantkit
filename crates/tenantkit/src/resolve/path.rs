@@ -13,7 +13,7 @@ use crate::util::BoxFuture;
 /// The name of this resolver in [`Resolution::source`].
 const NAME: &str = "path";
 
-/// Resolves a tenant from the first segment of the request path.
+/// Resolves a tenant from the first segment of the request path, on routes under `/{tenant}`.
 ///
 /// **Untrusted**: the client writes the path, so a [`ResolverChain`](crate::ResolverChain)
 /// takes this resolver only together with an [`Authorizer`](crate::Authorizer).
@@ -21,6 +21,18 @@ const NAME: &str = "path";
 /// It reads the path only, never the query or the fragment, and does **not** percent-decode it:
 /// `/%61cme` names no tenant. The router decodes route parameters, so reading the raw text can
 /// only miss a tenant, never pick another one.
+///
+/// # Which routes it reads
+///
+/// Only those whose pattern starts with the whole segment `/{tenant}`, such as
+/// `prefix("/{tenant}")` or `prefix("{tenant}")`, their group fallback included. It does not read
+/// `/api/{tenant}/..` (API routes get the `/api` prefix by default), `{account}`, `{tenant?}`,
+/// `{tenant:slug}`, `{*tenant}` or the root fallback. So a tenant whose id equals a route segment
+/// claims nothing on that route.
+///
+/// It needs the matched route, so [`identify_tenant`](crate::identify_tenant) must be **route**
+/// middleware. Where no route has matched, as in global middleware, the resolver fails with
+/// [`TenancyError::PathWithoutRoute`] (500) rather than ignore the path.
 ///
 /// The request is not rewritten. Register the tenant routes under a `{tenant}` prefix, with the
 /// authentication before [`identify_tenant`](crate::identify_tenant):
@@ -73,6 +85,42 @@ impl PathResolver {
     }
 }
 
+/// The route segment under which a path names a tenant.
+const PREFIX: &str = "/{tenant}";
+
+/// The tenant id that `path` claims on a route with `pattern`: its first segment, raw, and only
+/// when the pattern starts with the **whole** segment `{tenant}`. Anywhere else the segment is
+/// an ordinary part of the path, so a tenant cannot take over a route by its id.
+fn claimed(pattern: Option<&str>, path: &str) -> Option<TenantId> {
+    let rest = pattern?.strip_prefix(PREFIX)?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    PathResolver::split(path).map(|(id, _)| id)
+}
+
+impl PathResolver {
+    /// The tenant claimed by `path` on the matched route's `pattern`. No matched route is an
+    /// error and not "no claim": a path that disagrees with the host must not go unnoticed.
+    async fn find(
+        &self,
+        pattern: Option<&str>,
+        path: &str,
+    ) -> Result<Option<Resolution>, TenancyError> {
+        if pattern.is_none() {
+            tracing::error!(
+                "the path resolver found no matched route: with a path resolver, \
+                 identify_tenant must be route middleware, not global middleware"
+            );
+            return Err(TenancyError::PathWithoutRoute);
+        }
+        match claimed(pattern, path) {
+            Some(id) => lookup(self.repo.as_ref(), id, NAME).await,
+            None => Ok(None),
+        }
+    }
+}
+
 impl Resolver for PathResolver {
     fn name(&self) -> &'static str {
         NAME
@@ -86,13 +134,8 @@ impl Resolver for PathResolver {
         &'a self,
         request: &'a Request,
     ) -> BoxFuture<'a, Result<Option<Resolution>, TenancyError>> {
-        let claimed = Self::split(request.path()).map(|(id, _)| id);
-        Box::pin(async move {
-            match claimed {
-                Some(id) => lookup(self.repo.as_ref(), id, NAME).await,
-                None => Ok(None),
-            }
-        })
+        let pattern = request.current_route().map(|route| route.uri());
+        Box::pin(self.find(pattern, request.path()))
     }
 }
 
@@ -101,7 +144,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use std::sync::Arc;
 
-    use super::PathResolver;
+    use super::{PathResolver, claimed};
     use crate::error::TenancyError;
     use crate::resolve::testing::{FakeRepository, raw};
     use crate::resolve::{Resolution, Resolver};
@@ -111,9 +154,12 @@ mod tests {
         FakeRepository::default().with_tenant("acme", TenantStatus::Ready)
     }
 
+    /// What the resolver finds for `uri` on a route under `/{tenant}`.
     async fn resolve(repo: FakeRepository, uri: &str) -> Result<Option<Resolution>, TenancyError> {
         let request = raw(uri, &["api.example.test"]);
-        PathResolver::new(Arc::new(repo)).resolve(&request).await
+        PathResolver::new(Arc::new(repo))
+            .find(Some("/{tenant}/{fallback}"), request.path())
+            .await
     }
 
     fn split(path: &str) -> Option<(String, &str)> {
@@ -155,6 +201,39 @@ mod tests {
         ] {
             assert_eq!(split(path), None, "{path:?}");
         }
+    }
+
+    #[test]
+    fn claimed_reads_the_segment_only_under_a_tenant_prefix() {
+        let claim = |pattern, path| claimed(Some(pattern), path).map(|id| id.to_string());
+        for pattern in ["/{tenant}", "/{tenant}/x", "/{tenant}/{fallback}"] {
+            assert_eq!(
+                claim(pattern, "/acme/x").as_deref(),
+                Some("acme"),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            "/",
+            "/login",
+            "/{fallback}",
+            "/{account}",
+            "/{account}/x",
+            "/{tenant?}",
+            "/{tenant:slug}",
+            "/{*tenant}",
+            "/{tenants}",
+            "/{tenant}x",
+            "/t-{tenant}",
+            "/api/{tenant}",
+            "/api/{tenant}/x",
+            "{tenant}",
+        ] {
+            assert_eq!(claim(pattern, "/acme/x"), None, "{pattern}");
+        }
+        // The segment is the raw text of the path.
+        assert_eq!(claim("/{tenant}/x", "/%61cme/x"), None);
+        assert_eq!(claimed(None, "/acme"), None);
     }
 
     #[tokio::test]

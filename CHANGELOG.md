@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the path resolver reads a tenant only on a route whose pattern starts with `/{tenant}`, such as a group with `prefix("/{tenant}")`. A path tenant on a route declared any other way (`/api/{tenant}/..`, API routes with the default `/api` prefix, a `{account}` parameter, the root fallback) is no longer resolved.
+- **Breaking:** `PathResolver` needs a matched route. Where there is none, as in global middleware, it returns the new `TenancyError::PathWithoutRoute` (500), so with a path resolver `identify_tenant` must be route middleware.
+- A `deleted` tenant claimed by a header or a path is treated like an unknown id, also beside a tenant's host or another claim (before: 400 `AmbiguousTenant`).
+- The text of `MiddlewareServiceUnavailable` names an invalid header resolver name as a second usual cause.
 - **Breaking:** tenantkit now requires `laravel-rust` and `laravel-rust-database` 0.5 (`>=0.5, <0.6`). Use tenantkit 0.1.x with laravel-rust 0.2.
 - **Breaking:** tenant and central migrations take `&mut laravel::db::Transaction<'_>`, following the framework's 0.3 database API.
 - On laravel-rust 0.5, tenant SQLite files open with the framework's defaults: WAL and `synchronous=NORMAL`. A power loss can lose the last commits.
@@ -37,11 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tenant whose id equals a route segment (`login`, `projects`) no longer claims that route: with a path resolver, `/login` on another tenant's host or with another tenant's header was a 400.
 - A concurrent `ensure` holding an older target can no longer replace a newer registration, and a target resolved before `forget` is not registered after it.
 - A changed `sslmode`, TLS file path, `options` or other URL parameter of a PostgreSQL target now replaces the tenant's pool. Before, only the database, host, port, user and password did.
 
 ### Added
 
+- The route middleware `tenant_only` and `central_only`: 404 unless a tenant scope, or the central scope, is active. They resolve nothing, so attach them after `identify_tenant`. A route with neither behaves as before.
 - `limits-and-operations.md` says what `forget`, eviction and replacement guarantee for kept handles, and what they do not.
 - `Provisioning::resume` and the command `tenants:provision <id>` / `--retry-failed` continue a `pending` or `failed` tenant from the step it stopped at. A tenant left in `provisioning` is taken over only on request: `Provisioning::take_over` or `tenants:provision <id> --force`. Two runs never both own a tenant.
 - `TenantSeeder`, registered with `TenancyServiceProvider::seeder` (or `Provisioning::with_seeder`).

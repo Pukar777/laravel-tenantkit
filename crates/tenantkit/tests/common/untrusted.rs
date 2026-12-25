@@ -390,6 +390,7 @@ fn routes(app: &mut Registrar) {
                 route.get("/marker", marker);
                 route.get("/whoami", whoami);
             });
+        tenant_fallback(route);
         // Any other path, so that the identification sees it whatever it looks like.
         route
             .middleware((reached, Authenticate::via::<TokenGuard>(), identify_tenant))
@@ -398,6 +399,16 @@ fn routes(app: &mut Registrar) {
                 route.fallback(whoami);
             });
     });
+}
+
+/// Any other path under a tenant segment: the path resolver reads no other fallback.
+fn tenant_fallback(route: &mut Router) {
+    route
+        .prefix("/{tenant}")
+        .middleware((reached, Authenticate::via::<TokenGuard>(), identify_tenant))
+        .group(|route| {
+            route.fallback(whoami);
+        });
 }
 
 fn identification(options: Options, probe: Arc<Probe>) -> Result<Identification, TenancyError> {

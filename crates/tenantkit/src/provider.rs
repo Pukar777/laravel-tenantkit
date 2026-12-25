@@ -79,10 +79,11 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// untouched: in production `TrustHosts` rejects a host that is not under `APP_URL`, so custom
 /// domains need those hosts in the application's own `trust_hosts([..])` (0.1 has no per-domain gate). Global
 /// middleware an application prepends, or installs before this one, runs outside any tenant:
-/// keep it free of database access. 0.1 has no `central_only` or `tenant_only` route
-/// middleware, so a central route reached on a tenant host runs in that tenant's scope. On a
-/// central host the middleware runs the request inside [`Tenancy::central`], so
-/// [`is_central`](crate::tenancy::is_central) is true there.
+/// keep it free of database access. On a central host the middleware runs the request inside
+/// [`Tenancy::central`], so [`is_central`](crate::tenancy::is_central) is true there. Mark
+/// routes with [`tenant_only`](crate::tenant_only) and [`central_only`](crate::central_only): a
+/// route with neither runs wherever it is reached, so a central route on a tenant host runs in
+/// that tenant's scope.
 ///
 /// With `TENANCY_INSTALL_MIDDLEWARE=false` nothing identifies tenants and every request runs in
 /// no scope at all: the application then owns identification.
@@ -95,6 +96,11 @@ const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// middleware. Attach [`identify_tenant`] to every tenant route, after authentication:
 /// `.middleware((Authenticate, identify_tenant))`. This holds for host-identified tenants too.
 /// A route without it has **no tenant**, and its default connection is the central database.
+/// Add [`tenant_only`](crate::tenant_only) after it on tenant routes and
+/// `(identify_tenant, central_only)` on central ones.
+///
+/// The path is read only on routes under `/{tenant}`, and with a path resolver
+/// `identify_tenant` must not be global middleware (see [`PathResolver`]).
 ///
 /// Register an [`Authorizer`] with [`authorizer`](Self::authorizer), or boot fails with
 /// [`BootCheckError::AuthorizerMissing`].
@@ -194,8 +200,8 @@ impl TenancyServiceProvider {
         self
     }
 
-    /// Identifies tenants by the first path segment too (`/{tenant}/...`), at `priority`; see
-    /// [`PathResolver`]. The path is **untrusted**: it needs an
+    /// Identifies tenants by the first path segment too, on routes under `/{tenant}`, at
+    /// `priority`; see [`PathResolver`]. The path is **untrusted**: it needs an
     /// [`authorizer`](Self::authorizer), and identification becomes gated (see the type).
     #[must_use]
     pub fn path_resolver(mut self, priority: i32) -> Self {
