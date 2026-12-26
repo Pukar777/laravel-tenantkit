@@ -1,6 +1,6 @@
 # ADR-0006: Pluggable resolver chain with an authorizer gate on untrusted sources
 
-Status: **Accepted** (revised after the M0 spikes; see [spike-results S6](../research/spike-results.md)). Date: 2026-12-08
+Status: **Accepted** (revised after the M0 spikes; see [spike-results S6](../research/spike-results.md)). Date: 2026-12-08. Amended 2026-12-26 (host gate).
 
 ## Context
 PROJECT.md §5 asks for domain, subdomain, custom domain, header and path identification, with priority order, conflict detection, and no trust in client-supplied ids.
@@ -16,14 +16,21 @@ Laravel Rust's `TrustHosts` list is **fixed at boot** and returns 400 for unlist
   - Suspended or pending tenants get 403 or 503.
   - Unknown or deleted tenants get 404.
   - None of these ever falls back to central.
-- **Host gate (custom domains):**
-  - `TenancyServiceProvider::register` installs `trust_hosts(["*"])` and **prepends** a global `domain_gate` middleware.
-  - The gate accepts the central hosts and subdomains from config, plus `domains` table entries (looked up through the lookup cache), compared case-insensitively using `request.host()`, which applies the trusted-proxy headers.
-  - Unknown hosts get 400 `Bad request.`, the same as the framework's check.
-  - A boot check verifies the gate is first in the global stack and that `TrustHosts` is the wildcard. Apps must not add their own `trust_hosts(list)`, because that replaces ours.
+- **Host gate (custom domains).** Amended 2026-12-26 to match what M2-09 built (see below):
+  - `TenancyServiceProvider::custom_domains()` installs `trust_hosts(["*"])` and **prepends** the global `domain_gate` middleware, in one step. Without the call the framework's own host check stays.
+  - The gate accepts central hosts, shared hosts (`TENANCY_SHARED_HOSTS`), one-label subdomains of a central domain whose tenant exists, and `domains` rows. A deleted tenant's hosts are refused. Hosts are compared case-insensitively using `request.host()`, which applies the trusted-proxy headers.
+  - Unknown hosts get 400 `Bad request.`, the same as the framework's check, in every environment. If the lookup fails, the request is a 500, never a pass.
+  - A boot check cannot see the middleware stack in 0.5. Instead the gate marks each request, and identification refuses a request without the mark, or whose host changed after it, with a 500 (`HostUnchecked`). A route that does not identify a tenant is not covered by this.
+  - Apps should not add their own `trust_hosts(list)`: it still applies and narrows the gate.
   - The kernel's `/up` fast path skips middleware. That is fine for health checks, but tenant routes must never use it.
 - **Central domains:** requests to central hosts never resolve a tenant. `central_only`/`tenant_only` route middleware enforces the split.
 - **Lookup cache:** a TTL cache in the **central** cache store, invalidated whenever a tenant or domain changes.
 
 ## Consequences
 - Host validation becomes our responsibility. The conformance suite covers it: unknown, mixed-case, forged forwarded headers, and newly added domains.
+
+## Amendment 2026-12-26: the host gate is opt-in and proves itself per request
+The first version of this decision installed the gate from `register` for every application, and had a boot check verify its place in the global stack. It was never built that way.
+
+- **Opt-in:** turning the framework's host check off should be a line of code that a reviewer sees. Applications without custom domains gain nothing from the gate.
+- **A mark, not a boot check:** laravel-rust 0.5 gives a provider no way to read the middleware stack. A mark on the request fails closed when the gate is missing.
