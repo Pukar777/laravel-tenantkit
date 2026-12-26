@@ -81,8 +81,12 @@ pub(crate) fn request_host(request: &Request) -> Option<DomainName> {
 /// Whether the request names its host more than once in ways that disagree: a repeated `Host`
 /// header (RFC 9112 requires exactly one), or a `Host` header that differs from the URI
 /// authority after normalisation. The authority comes from an absolute-form request line in
-/// HTTP/1.1 and from `:authority` in HTTP/2. A proxy or CDN may route or authenticate on the
-/// other value, so such a request is refused (fail closed) rather than served by one of them.
+/// HTTP/1.1. The framework's own server never speaks HTTP/2
+/// (`laravel-rust-0.5.0/src/foundation/connections.rs:79`), so the `:authority` case applies only
+/// when something in front of the app delivers an HTTP/2 request, for example an app-provided
+/// server. Behind an HTTP/2 proxy, the app sees HTTP/1.1 from the proxy. A proxy or CDN may
+/// route or authenticate on the other value, so such a request is refused (fail closed) rather
+/// than served by one of them.
 /// One side that does not parse while the other does is a disagreement too.
 ///
 /// `X-Forwarded-Host` (which only reaches here from a trusted proxy: the kernel strips it from

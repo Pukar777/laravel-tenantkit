@@ -59,6 +59,7 @@ pub(crate) fn is_deleted(tenant: &Tenant) -> bool {
 
 /// Whether leaving `from` can take access away, which the lookup cache must treat with more
 /// care than a change that only grants it: only a `ready` tenant is served.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub(crate) fn removes_access(from: TenantStatus) -> bool {
     from == TenantStatus::Ready
 }

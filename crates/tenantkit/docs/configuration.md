@@ -49,6 +49,8 @@ TenancyServiceProvider::new(tenant_migrations())
     .authorizer(Arc::new(Members))     // required
 ```
 
+**A claim needs a host that is not central.** A central host ignores headers and paths: with `TENANCY_CENTRAL_DOMAINS=app.example.com`, the request `https://app.example.com/acme/projects` is central. Serve claims from a host of their own, such as `api.example.com`, and list it in `TENANCY_SHARED_HOSTS`. That is required for a host under a central domain (else it is read as a tenant's subdomain) and with `custom_domains()` (else the host gate answers 400).
+
 An authorizer answers `Allow`, `Deny` (403) or `Unauthenticated` (401). This one reads a membership table in the central database:
 
 ```rust,ignore
@@ -120,7 +122,7 @@ These are **not** checked, and tenantkit cannot pin them for you. If you use the
 | Component | Variable or setting |
 |---|---|
 | Failed jobs | `DB_QUEUE_FAILED_CONNECTION` (`queue.failed`) |
-| Job batches | `queue.batches.connection` (set in code, no variable) |
+| Job batches | `queue.batches.connection` (set in code, no variable; the code is in "Database-backed services that you must pin yourself" in [limits-and-operations.md](limits-and-operations.md)) |
 | A `database` cache store that is not the default store | `DB_CACHE_CONNECTION` |
 | Feature flags (`FEATURE_STORE` defaults to `database` when the framework's `database` feature is on) | `DB_FEATURE_CONNECTION`, or `FEATURE_STORE=memory` |
 | Workflows (`WORKFLOW_STORE` defaults to `database`) | `DB_WORKFLOW_CONNECTION`, or `WORKFLOW_STORE=memory` |
@@ -156,7 +158,7 @@ The 38, 19 and 198 rows are asserted by a unit test of `ConnectionBudget`. The 9
 
 What the formula does not count:
 
-- **The central pool.** Each instance also holds a pool on the central database. The framework's default for a connection is 10 (`DB_MAX_CONNECTIONS`). The 0.2 headroom (the 0.8 factor) absorbs it with one instance, but not with four: 4 instances * 9 pools * 2 connections = 72, plus 4 * 10 central connections = 112, more than 100. To count the central pools, add `instances * DB_MAX_CONNECTIONS` to `TENANCY_RESERVED_CONNECTIONS`. With the defaults that gives:
+- **The central pool.** Each instance also holds a pool on the central database. The framework's default for a connection is 10 (`DB_MAX_CONNECTIONS`). The 20% headroom (the 0.8 factor) absorbs it with one instance, but not with four: 4 instances * 9 pools * 2 connections = 72, plus 4 * 10 central connections = 112, more than 100. To count the central pools, add `instances * DB_MAX_CONNECTIONS` to `TENANCY_RESERVED_CONNECTIONS`. With the defaults that gives:
 
   | Instances | `reserved` | Capacity |
   |---|---|---|
@@ -210,7 +212,7 @@ Reasons you can see in `TemplateConnectionUnusable`:
 | `a PostgreSQL template must be configured with a URL, see the quickstart` | Configure the connection with `DATABASE_URL` (or `ConnectionConfig::new(url)`), not with typed `PostgresOptions`. |
 | `configuration error: the central connection's settings cannot be read, ...` | A PostgreSQL central connection with typed options, in a build that has the framework's PostgreSQL driver but not tenantkit's `postgres` feature. Enable that feature, or configure the central connection with a URL. |
 | `configuration error: the template or central connection has a read or write endpoint given as a URL; ...` | A URL in `read` or `write` replaces the connection's own URL, so tenantkit cannot tell which database it reaches. Give the endpoint as host addresses (`host` or `host:port`, which keep the database and the credentials), or remove it. This also applies to `DB_WRITE_URL`, which is always a URL, and to `DB_READ_HOSTS` entries that contain `://`. |
-| `MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite` | Use PostgreSQL or SQLite. MySQL and MariaDB are not provisioned in 0.1. |
+| `MySQL and MariaDB are not supported yet; use PostgreSQL or SQLite` | Use PostgreSQL or SQLite. MySQL and MariaDB are not provisioned yet. |
 | `the connection is not defined or its driver is not compiled in` | `TENANCY_TEMPLATE_CONNECTION` names a connection that does not exist, or the tenantkit feature for its driver is off. |
 | `connection registry error: the tenant directory must not contain the template or central database file; move TENANCY_SQLITE_DIRECTORY or the SQLite database file` | The SQLite central or template file sits inside `TENANCY_SQLITE_DIRECTORY`. Move one of them. |
 | `connection registry error: the tenant directory could not be prepared; check TENANCY_SQLITE_DIRECTORY and the directory's permissions` | Boot could not create or resolve the tenant directory. Check the path and its permissions. |

@@ -85,7 +85,7 @@ fn a_typed_separate_central_connection_is_compared_by_its_effective_database() {
     }
 }
 
-// Branch A of the M2-01 brief: `PostgresOptions.database` and `.username` are public fields, so a
+// `PostgresOptions.database` and `.username` are public fields, so a
 // typed central connection is compared by its effective database, never refused unseen.
 #[cfg(feature = "postgres")]
 #[test]

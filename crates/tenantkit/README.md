@@ -4,7 +4,7 @@
 
 Database-per-tenant multi-tenancy for [Laravel Rust](https://laravel.com/rust) applications (`laravel-rust` 0.5.x). The package is `laravel-tenantkit`; you import it as `tenantkit`.
 
-tenantkit 0.1 is an early release. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it.
+tenantkit is an early, pre-1.0 release that has not run in production. It isolates tenant **databases** on PostgreSQL 13 or newer and on SQLite. It does not isolate the cache, queues, file storage, mail or sessions, and it has no shared-database or schema-per-tenant strategy. Read `docs/limits-and-operations.md` before you rely on it. Coming from 0.1? Read `docs/upgrade.md`.
 
 ## Using a coding agent?
 
@@ -13,7 +13,7 @@ tenantkit ships a version-matched agent skill, so an agent does not have to gues
 ```toml
 [dependencies]
 laravel-rust = { version = "0.5", features = ["database-sqlite"] }
-laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.2", features = ["sqlite"] }
 ```
 
 Then wire the provider and the `.env` as `docs/quickstart.md` describes, and run:
@@ -42,11 +42,12 @@ An `llms.txt` is an open item, for when a docs site exists.
 
 ## What it does
 
-- Identifies the tenant from the request host (a subdomain of a central domain, or a registered custom domain).
+- Identifies the tenant from the request host (a subdomain of a central domain, or a registered custom domain), and, behind an authorizer, from a header or a path.
 - Runs tenant code in an explicit scope. Inside it, the default database connection is the tenant's own database.
-- Creates a tenant's database, runs your tenant migrations in it, and tracks its status.
+- Creates a tenant's database, runs your tenant migrations in it, tracks its status, and resumes a run that failed or died.
 - Refuses to start when the configuration is unsafe (for example a queue that would store jobs in a tenant's database).
 - Suspends, activates and deletes tenants. A suspended tenant is refused over HTTP, by `tenancy::run_active` (jobs, scheduled tasks, commands) and by `tenants:migrate`.
+- Offers the route middleware `tenant_only` and `central_only`, and an opt-in tenant lookup cache.
 - Fails closed: an unknown host or a `deleted` tenant is a 404 (400 with the host gate of `custom_domains()`, which serves custom domains; ownership of a domain is not verified), a `suspended` tenant is a 403 (503 with `TENANCY_SUSPENDED_STATUS=503`), a `pending`, `provisioning` or `failed` tenant is a 503, an ambiguous host is a 400, and code outside a tenant scope has no tenant.
 
 ## Install
@@ -54,7 +55,7 @@ An `llms.txt` is an open item, for when a docs site exists.
 ```toml
 [dependencies]
 laravel-rust = { version = "0.5", features = ["database-sqlite"] }
-laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.2", features = ["sqlite"] }
 ```
 
 Use `database-postgres` and `postgres` for PostgreSQL. No feature is on by default.
@@ -99,7 +100,8 @@ The guides ship in this crate, in `docs/`:
 
 - `docs/quickstart.md`: from nothing to two working tenants.
 - `docs/configuration.md`: every `TENANCY_*` variable, the connection budget and every boot error.
-- `docs/limits-and-operations.md`: what 0.1 does not do and how to run it safely.
+- `docs/limits-and-operations.md`: what tenantkit does not do and how to run it safely.
+- `docs/upgrade.md`: from 0.1 to 0.2.
 
 The API documentation is on [docs.rs](https://docs.rs/laravel-tenantkit).
 

@@ -1,6 +1,6 @@
 //! [`TemplateTargets`]: derives a tenant's connection target from the template connection.
 //!
-//! In 0.1 the target depends only on the tenant id and the template: the
+//! The target depends only on the tenant id and the template: the
 //! database name (`tenant_<id>`) or the file (`<dir>/<id>.sqlite`). Nothing here can choose the
 //! connection *name*; the registry always uses [`naming::connection_name`].
 
@@ -192,7 +192,7 @@ impl TemplateTargets {
             )?,
             Driver::MySql | Driver::MariaDb => {
                 return Err(TenancyError::Unsupported(
-                    "MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite".to_owned(),
+                    "MySQL and MariaDB are not supported yet; use PostgreSQL or SQLite".to_owned(),
                 ));
             }
         };

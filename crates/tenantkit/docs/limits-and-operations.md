@@ -1,12 +1,12 @@
 # Limits and operations
 
-What tenantkit 0.1 does not do, what it refuses on purpose, and what you must do to run it safely. Read this before you put a real tenant on it.
+What tenantkit does not do, what it refuses on purpose, and what you must do to run it safely. Read this before you put a real tenant on it.
 
-tenantkit 0.1 is an early release. It has been tested against PostgreSQL 17 and SQLite through a separate test application (the testbed), not by production use.
+tenantkit is an early, pre-1.0 release. It has been tested against PostgreSQL 17 and SQLite through a separate test application (the testbed), not by production use.
 
 Each statement below is backed by code in the crate, by a passing test, by the `laravel-rust` documentation, or by a command run for this guide. A statement that is only a reading of the code, with no test, says so.
 
-## What 0.1 isolates, and what it does not
+## What tenantkit isolates, and what it does not
 
 tenantkit isolates **database access**. A tenant is a database (PostgreSQL) or a file (SQLite). Code that runs in a tenant's scope reads and writes that tenant's database only.
 
@@ -27,7 +27,7 @@ It does **not** isolate anything else yet:
 - PostgreSQL 13 or newer. `DROP DATABASE ... WITH (FORCE)` needs 13. The testbed runs PostgreSQL 17; older versions are untested.
 - SQLite, one file per tenant.
 - The PostgreSQL template connection must be configured with a **URL** (`DATABASE_URL`). A connection built from typed options is refused at boot (`TemplateConnectionUnusable`), because tenantkit derives each tenant's URL from the template's.
-- The role in that URL needs `CREATEDB` (to create tenant databases) and ownership of those databases (to drop them). Tenant databases are reached with the same role and password as the template. There is no per-tenant role in 0.1.
+- The role in that URL needs `CREATEDB` (to create tenant databases) and ownership of those databases (to drop them). Tenant databases are reached with the same role and password as the template. There is no per-tenant role.
 - The central database gets two tables named `tenants` and `domains`, created by migrations named `..._tenantkit_create_tenants_table` and `..._tenantkit_create_domains_table`. The table names carry no prefix. If your application already has a table with either name, the tenantkit migration fails (`table `tenants` already exists`, checked on SQLite). The existing table is not reused and tenantkit does not rename its own. Check before you install.
 - With a separate `TENANCY_TEMPLATE_CONNECTION`, a tenant can never be served the central or the template database. On SQLite the tenant directory must not contain the central or template file (boot refuses it). On PostgreSQL a tenant id whose database name `tenant_<id>` equals the central or template database name is unusable: that one tenant is refused when it is created or entered, not at boot.
 - Boot creates the SQLite tenant directory if it does not exist. A relative `TENANCY_SQLITE_DIRECTORY` is under the application's `storage/` directory.
@@ -187,7 +187,7 @@ The proxy must send tenantkit a host that names the tenant, and nothing that dis
 
 - Forward the tenant's host as `Host`, or as a single `X-Forwarded-Host` from a proxy you list in `trust_proxies`. Never forward your central `Host` upstream for a tenant request: the request would be served as central.
 - The framework strips `X-Forwarded-*` headers unless the peer is in `trust_proxies([...])`. From a peer you do not trust, they are ignored.
-- A repeated `Host` header, a `Host` that disagrees with the URL authority of an absolute-form request line, or a `Host` that disagrees with the HTTP/2 `:authority` is refused with **400**.
+- A repeated `Host` header, or a `Host` that disagrees with the URL authority of an absolute-form request line, is refused with **400**. The framework's own server never speaks HTTP/2 (`laravel-rust-0.5.0/src/foundation/connections.rs:79`), so the same check of an HTTP/2 `:authority` applies only when something in front of the app delivers an HTTP/2 request, for example a server the app provides. Behind an HTTP/2 proxy, the app sees HTTP/1.1 from the proxy.
 - More than one `X-Forwarded-Host` value is refused with **400**: a comma-separated list, or repeated lines, even the same value twice. The edge proxy must **overwrite** `X-Forwarded-Host`, never append to it. Two proxies that both append make every request a 400.
 - A single `X-Forwarded-Host` value is used in place of `Host`. When it is empty or not a valid host, the framework falls back to `Host`.
 - `localhost` is accepted only if the client named it. A request with no usable host is not treated as `localhost`; it is a 404.
@@ -293,6 +293,41 @@ Every other move is refused with a message naming the two statuses, and a tenant
 - **Scheduled tasks.** In a `schedule.call(..)` closure, call `run_active` for each tenant and skip `TenantSuspended`, `TenantUnavailable` and `TenantNotFound`. `schedule.command(..)` starts a new process, so that command must use `run_active` itself.
 - **Central code can still read a suspended or deleted tenant**: `tenancy::central(async { repo.find(&id).await })`.
 - `run_active` reads the row again on every call, never the lookup cache, whatever your record says. Inside one tenant's scope it refuses to switch to another; wrap it in `tenancy::central` to switch on purpose.
+
+### Queued jobs
+
+The job carries a `TenantRef` and enters the tenant itself:
+
+```rust,ignore
+use laravel::db;
+use laravel::queue::{Queueable, job};
+use tenantkit::{TenantRef, tenancy};
+
+#[derive(Queueable)]
+pub struct AddTask {
+    pub tenant: TenantRef,
+    pub title: String,
+}
+
+#[job]
+impl AddTask {
+    async fn handle(self) -> laravel::Result<()> {
+        let title = self.title.clone();
+        // `run_active`, never `run`: a suspended tenant's job must not run.
+        tenancy::run_active(&self.tenant, async move {
+            db::query!("INSERT INTO tasks (title) VALUES ({title})").insert().await
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+// In a tenant's request:
+let tenant = TenantRef::from(&*tenancy::current()?);
+AddTask { tenant, title }.dispatch().await?;
+```
+
+Outside a request (a command, central code), read the tenant with `Inject<dyn TenantRepository>` and build the reference with `TenantRef::from(&tenant)`. The worker prints only `access refused` for a suspended tenant's job, without the tenant's id, and the job lands in `queue:failed`. Log the id in your job when operators need it.
 
 ### What suspending does not stop
 
@@ -441,6 +476,21 @@ tenantkit checks the default queue, the default cache store and sessions (see [c
 
 The same goes for any framework component or package you add that stores data through the default connection.
 
+Job batches have no variable. Set them in a config section, for example `src/config/queue.rs` (add `mod queue;` to `src/config/mod.rs`):
+
+```rust,ignore
+use laravel::config::queue::Queue;
+use laravel::config::{self, Env};
+
+#[config::section]
+fn queue(env: &Env) -> Queue {
+    let mut queue = Queue::from_env(env);
+    // The central connection.
+    queue.batches.connection = env.get("DB_CONNECTION");
+    queue
+}
+```
+
 ## Upstream coupling
 
 tenantkit depends on `laravel-rust` and `laravel-rust-database` at `>=0.5, <0.6`. It relies on a few upstream details that the framework does not promise as public API:
@@ -450,7 +500,7 @@ tenantkit depends on `laravel-rust` and `laravel-rust-database` at `>=0.5, <0.6`
 
 If a later 0.5.x release changes one of them, tenantkit may stop compiling or its boot check may stop working. Pin your `laravel-rust` version and upgrade it together with tenantkit. A tenantkit release will state which `laravel-rust` versions it was tested with.
 
-The versions tested for 0.1 are the ones in the repository's `Cargo.lock`.
+The tested versions are the ones in the repository's `Cargo.lock`.
 
 ## Before you go to production: checklist
 

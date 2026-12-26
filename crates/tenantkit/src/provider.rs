@@ -482,7 +482,7 @@ async fn build_provisioner(app: &Container) -> Result<Arc<dyn Provisioner>, Tena
         other => {
             let _ = manager;
             Err(TenancyError::Unsupported(format!(
-                "tenant provisioning is not supported on {other} in this build of tenantkit 0.1; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
+                "tenant provisioning is not supported on {other} in this build of tenantkit; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
             )))
         }
     }
@@ -507,7 +507,7 @@ async fn build_lock(app: &Container) -> Result<Arc<dyn MigrationLock>, TenancyEr
         other => {
             let _ = manager;
             Err(TenancyError::Unsupported(format!(
-                "tenant migration locks are not supported on {other} in this build of tenantkit 0.1; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
+                "tenant migration locks are not supported on {other} in this build of tenantkit; use a PostgreSQL or SQLite template connection and enable the matching tenantkit feature (`postgres` or `sqlite`)"
             )))
         }
     }

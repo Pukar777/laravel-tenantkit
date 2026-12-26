@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn enable_cleartext_plugin_changes_the_fingerprint() {
-        // There is no MySQL producer yet (M2-05); its producer must pass the whole URL.
+        // There is no MySQL producer yet; one must pass the whole URL.
         let of = |url: &str| Fingerprint::new("mysql:acme@db:3306", None).with_settings(url);
         assert_ne!(
             of("mysql://app:secret@db/acme?ssl-mode=required"),

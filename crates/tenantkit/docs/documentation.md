@@ -4,5 +4,6 @@
     - [Configuration](configuration.md)
 - ## Operations
     - [Limits and Operations](limits-and-operations.md)
+    - [Upgrading from 0.1 to 0.2](upgrade.md)
 - ## Agents
     - [The tenantkit Agent Skill](../agents/skills/tenantkit/SKILL.md)

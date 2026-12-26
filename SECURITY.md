@@ -13,10 +13,11 @@ We aim to acknowledge every report within 72 hours.
 
 ## Supported versions
 
-| Version | Supported |
-|---|---|
-| 0.1.x | Yes |
+| Version | laravel-rust | Supported |
+|---|---|---|
+| 0.2.x | 0.5 | Yes |
+| 0.1.x | 0.2 | Yes |
 
-tenantkit is pre-1.0. A security fix is released as a new 0.1.x patch version.
+tenantkit is pre-1.0. A security fix is released as a new patch version of a supported line.
 The security scenarios and invariants the crate is tested against are in
 [docs/spec/security-scenarios.md](docs/spec/security-scenarios.md).

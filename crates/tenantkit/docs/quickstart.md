@@ -2,7 +2,7 @@
 
 This guide takes a Laravel Rust application from nothing to two tenants that each have their own database. It uses SQLite so you need no server. The same steps work on PostgreSQL; the differences are marked.
 
-tenantkit 0.1 is an early release. Read [limits-and-operations.md](limits-and-operations.md) before you rely on it, and [configuration.md](configuration.md) for every setting.
+tenantkit is an early, pre-1.0 release. Read [limits-and-operations.md](limits-and-operations.md) before you rely on it, and [configuration.md](configuration.md) for every setting.
 
 How the code in this guide was checked:
 
@@ -23,10 +23,10 @@ Add the crate and turn on one database driver. tenantkit has no default features
 ```toml
 [dependencies]
 laravel-rust = { version = "0.5", features = ["database-sqlite"] }
-laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
+laravel-tenantkit = { version = "0.2", features = ["sqlite"] }
 ```
 
-For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. To use an unpublished copy of tenantkit, write `path = "<dir>"` in place of `version = "0.1"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `laravel-tenantkit-0.1.0` in an unpacked `.crate`), relative to your `Cargo.toml`. Add `redis` only for the optional tenant lookup cache ("The lookup cache" in [limits-and-operations.md](limits-and-operations.md)). The `mysql` and `s3` features exist but do nothing useful in 0.1: a MySQL or MariaDB template is refused at boot.
+For PostgreSQL use `database-postgres` and `postgres`. You can enable both drivers. To use an unpublished copy of tenantkit, write `path = "<dir>"` in place of `version = "0.2"` and keep the features. `<dir>` is the directory that holds tenantkit's own `Cargo.toml` (`crates/tenantkit` in a checkout of the repository, `laravel-tenantkit-0.2.0` in an unpacked `.crate`), relative to your `Cargo.toml`. Add `redis` only for the optional tenant lookup cache ("The lookup cache" in [limits-and-operations.md](limits-and-operations.md)). The `mysql` and `s3` features exist but do nothing useful yet: a MySQL or MariaDB template is refused at boot.
 
 ## 2. Point the central connection at your own database
 
@@ -91,7 +91,7 @@ The provider does the rest:
 
 - loads the `TENANCY_*` settings;
 - registers the central `tenants` and `domains` migrations, which `migrate` runs;
-- registers the commands `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
+- registers the commands `tenants:create`, `tenants:provision`, `tenants:list`, `tenants:migrate`, `tenants:suspend`, `tenants:activate`, `tenants:delete`, `tenants:domain` and `tenants:install-skill` (which copies the tenantkit agent skill into `.agents/skills/tenantkit/`);
 - appends the identification middleware to the global middleware, after the framework's `TrustHosts`;
 - runs the boot checks and refuses to start an unsafe configuration.
 
@@ -120,7 +120,8 @@ TENANCY_CENTRAL_DOMAINS=app.test
 - `TENANCY_CENTRAL_DOMAINS` lists the hosts that serve your own application, comma separated. It is required. Without it boot stops with `CentralDomainsMissing`.
 - `DB_QUEUE_CONNECTION` is there because the framework's default queue is `database` (`QUEUE_CONNECTION` unset), and tenantkit refuses to boot until a database queue names the central connection. Set it to the name of your central connection (here `sqlite` or `postgres`, the value of `DB_CONNECTION`). If you use another queue driver, for example `QUEUE_CONNECTION=sync`, you do not need it.
 - On PostgreSQL the connection must be a **URL** (`DATABASE_URL`), because tenantkit derives each tenant's connection by replacing the database name in it. A connection built from typed options is refused with `TemplateConnectionUnusable`. Each tenant database is reached with the same role as the central one, so that role needs permission to create and drop databases.
-- On SQLite each tenant is a file under `storage/tenants/`.
+- On SQLite each tenant is a file under `storage/tenants/`. Keep the data out of git: add `/storage/tenants/` and `/storage/*.sqlite*` to `.gitignore`.
+- With `custom_domains()`, set `APP_URL` to a central host (`http://app.test:8000`). The skeleton's `localhost` is answered with 400 unless it is central.
 
 ## 5. Create the central tables and your first tenants
 
@@ -202,7 +203,7 @@ Inside a tenant request the default connection is the tenant's. A component that
 | Cache | `DB_CACHE_CONNECTION` (and `DB_CACHE_LOCK_CONNECTION` if you set it) | the default cache store is a `database` store, or a failover store that falls back to one |
 | Sessions | `SESSION_CONNECTION` | `SESSION_DRIVER=database` |
 
-Set each to the name of your central connection. Other database-backed stores are **not** checked. See "Other database-backed services" in [limits-and-operations.md](limits-and-operations.md).
+Set each to the name of your central connection. Other database-backed stores are **not** checked. See "Database-backed services that you must pin yourself" in [limits-and-operations.md](limits-and-operations.md).
 
 ## 8. Read tenant data in a handler
 
@@ -366,14 +367,16 @@ pub async fn count_projects(
 }
 ```
 
+The framework finds a `#[command]` function like this one by itself, in any module of the `app` library crate that is declared with `mod`; `cargo run -- projects:count acme` runs it. A command **struct**, or a command in a library crate with another name, is not found: register it with `.with_commands(|commands, _| { .. })` in `src/app.rs` (`commands.add::<MyCommand>()`, or `commands.discover("<crate name>")`; see the framework's console guide).
+
 The two `?` after `await` are two different errors. The first is `tenancy::run` failing to enter the tenant (for example a database that does not exist). The second is your own future's result.
 
 Two rules for work inside a tenant:
 
 - `tenancy::run` does not check the tenant's status. In a command, a scheduled task or a job use `tenancy::run_active(&tenant, async { .. })` instead: it reads the tenant again and refuses one that is not `ready`, so a suspended tenant's work does not run. Requests are checked by the middleware before they get this far.
-- A raw `tokio::spawn` loses the tenant. Use `tenantkit::tenancy::spawn`. A queued job does not carry the tenant in 0.1: store a `TenantRef` in it and use `run_active` (see the limits page).
+- A raw `tokio::spawn` loses the tenant. Use `tenantkit::tenancy::spawn`. A queued job does not carry the tenant: store a `TenantRef` in it and use `run_active` ("Queued jobs" in the limits page).
 
 ## Next
 
 - [configuration.md](configuration.md): every `TENANCY_*` variable, how to size the connection budget, and every boot error with its fix.
-- [limits-and-operations.md](limits-and-operations.md): what 0.1 does not do, and how to run it behind a proxy.
+- [limits-and-operations.md](limits-and-operations.md): what tenantkit does not do, and how to run it behind a proxy.

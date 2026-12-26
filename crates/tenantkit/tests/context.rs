@@ -352,7 +352,7 @@ async fn central_sets_the_default_connection_name(_app: Application) {
 
 #[laravel::test(app = common::create)]
 async fn central_inside_run_restores_the_default_connection_after(_app: Application) {
-    // Stands in for the `Database` bootstrapper of M1-04, which wraps `using_connection`.
+    // Stands in for the `Database` bootstrapper, which wraps `using_connection`.
     let runtime = Tenancy::new("central_alt", vec![Arc::new(ContextCarrier)]);
     let name = || laravel::db::manager().default_connection_name();
     laravel::db::using_connection("tenant:acme", async {

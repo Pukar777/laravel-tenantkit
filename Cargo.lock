@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-tenantkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "laravel-rust",
  "laravel-rust-database",
@@ -4280,7 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "tenantkit-testing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "laravel-tenantkit",
 ]

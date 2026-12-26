@@ -1,6 +1,6 @@
 //! The provider's wiring on a PostgreSQL template. No server is contacted: connections are lazy,
 //! and the boot checks and the factories only read configuration. The queries against a real
-//! server are the testbed's (M1-07).
+//! server are the testbed's.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use laravel::Application;

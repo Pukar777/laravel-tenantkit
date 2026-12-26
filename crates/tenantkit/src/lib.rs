@@ -4,7 +4,7 @@
 //! (`laravel-rust` 0.5.x): one database per tenant, tenants identified by host (or, behind an
 //! [`Authorizer`], by header or path), tenant code run in an explicit scope.
 //!
-//! **Status: an early 0.1 release.** It isolates tenant *databases* on PostgreSQL 13 or newer
+//! **Status: an early, pre-1.0 release.** It isolates tenant *databases* on PostgreSQL 13 or newer
 //! and on SQLite. It does not isolate the cache, queues, storage, mail or sessions, and it has no
 //! shared-database or schema-per-tenant strategy yet. Read `docs/limits-and-operations.md`
 //! (shipped in this crate) before you rely on it.
@@ -43,7 +43,7 @@
 //! ```toml
 //! [dependencies]
 //! laravel-rust = { version = "0.5", features = ["database-sqlite"] }
-//! laravel-tenantkit = { version = "0.1", features = ["sqlite"] }
+//! laravel-tenantkit = { version = "0.2", features = ["sqlite"] }
 //! ```
 //!
 //! ```env
@@ -125,7 +125,8 @@
 //! * `docs/quickstart.md`: install, configure, create a tenant, serve it.
 //! * `docs/configuration.md`: every `TENANCY_*` variable, the connection budget and every boot
 //!   error.
-//! * `docs/limits-and-operations.md`: what 0.1 does not do and how to run it safely.
+//! * `docs/upgrade.md`: from 0.1 to 0.2.
+//! * `docs/limits-and-operations.md`: what tenantkit does not do and how to run it safely.
 //!
 //! The concepts behind the crate are in `PROJECT.md` and the decisions in `docs/adr/` of the
 //! repository.

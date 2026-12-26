@@ -267,7 +267,7 @@ fn check_template(inputs: &BootInputs<'_>) -> Result<(), BootCheckError> {
             "a PostgreSQL template must be configured with a URL, see the quickstart"
         }
         Driver::MySql | Driver::MariaDb => {
-            "MySQL and MariaDB are not supported in tenantkit 0.1; use PostgreSQL or SQLite"
+            "MySQL and MariaDB are not supported yet; use PostgreSQL or SQLite"
         }
         Driver::Postgres | Driver::Sqlite => return Ok(()),
     };

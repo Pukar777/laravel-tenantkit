@@ -1,4 +1,4 @@
-//! The orphan marker (orphan refusal, M2-04 D7): one row in a `tenantkit_meta` table of the tenant's own database,
+//! The orphan marker: one row in a `tenantkit_meta` table of the tenant's own database,
 //! holding the tenant id and the provisioning token of the `tenants` row.
 //!
 //! A database is this tenant record's only when that row says so. A database without it is

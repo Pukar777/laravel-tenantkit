@@ -1,4 +1,4 @@
-//! The orphan marker (orphan refusal, M2-04 D7): a database that is not proven to be this tenant record's own is
+//! The orphan marker: a database that is not proven to be this tenant record's own is
 //! never reused and never dropped.
 
 use std::path::{Path, PathBuf};

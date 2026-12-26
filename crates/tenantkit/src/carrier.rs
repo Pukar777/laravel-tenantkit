@@ -10,8 +10,8 @@
 //! * The carrier is therefore only a **mirror**. The source of truth for the current tenant is
 //!   the task-local behind [`tenancy::current`](crate::tenancy::current).
 //! * **The carried value must never be used for authorisation or to pick a tenant**, not by
-//!   application code and not by a job middleware. Queued jobs do not carry the tenant in
-//!   0.1; when they do, they will carry their own `TenantRef` in the job data.
+//!   application code and not by a job middleware. Queued jobs do not carry the tenant
+//!   yet; when they do, they will carry their own `TenantRef` in the job data.
 //! * Restoration is correct **only for LIFO exits**. Each guard restores the value it saw when
 //!   it was entered. Sibling tasks that share a context, and the branches of a `join!`, exit in
 //!   any order and can leave a stale or wrong value behind, even after every run has finished.

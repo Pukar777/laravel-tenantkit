@@ -97,9 +97,10 @@ impl Identification {
     /// * [`TenancyError::TenantUnavailable`] (503): the tenant is `pending`, `provisioning` or
     ///   `failed`, or `suspended` with `TENANCY_SUSPENDED_STATUS=503`.
     /// * [`TenancyError::AmbiguousTenant`] (400): the request names its host ambiguously (a
-    ///   repeated `Host` header, a `Host` that disagrees with the URI authority or HTTP/2
-    ///   `:authority`, or more than one `X-Forwarded-Host` value), checked before anything
-    ///   else; or the resolvers disagree.
+    ///   repeated `Host` header, a `Host` that disagrees with the URI authority, or more than one
+    ///   `X-Forwarded-Host` value), checked before anything else; or the resolvers disagree.
+    ///   The URI authority is HTTP/2's `:authority` only when something in front of the app
+    ///   delivers an HTTP/2 request: the framework's own server never speaks HTTP/2.
     /// * [`TenancyError::HostUnchecked`] (500): with
     ///   [`custom_domains`](crate::TenancyServiceProvider::custom_domains), the request did not
     ///   pass the host gate, or its host is not the one that did.

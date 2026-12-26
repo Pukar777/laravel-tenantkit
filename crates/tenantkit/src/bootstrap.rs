@@ -15,7 +15,7 @@
 //!    the caller's own context, so concurrent tasks overwrite each other's context values. A
 //!    context value written by a bootstrapper is therefore only a *mirror*: never authoritative
 //!    and never read for authorisation, including by a job middleware. A job would carry its
-//!    `TenantRef` in its own job data (0.1 has no job support). The source of truth is the
+//!    `TenantRef` in its own job data (tenantkit has no job support yet). The source of truth is the
 //!    task-local of [`tenancy`](crate::tenancy) ([`current`](crate::tenancy::current)).
 //!
 //! # Contract of [`Bootstrapper::wrap`]
