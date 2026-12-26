@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-26
 
 PostgreSQL and SQLite only, as 0.1. MySQL and MariaDB are planned for a later release.
 
@@ -108,4 +108,5 @@ The full steps, with what to run and what to expect, are in `crates/tenantkit/do
 
 See `crates/tenantkit/docs/limits-and-operations.md` for the full list.
 
+[0.2.0]: https://github.com/Pukar777/laravel-tenantkit/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Pukar777/laravel-tenantkit/releases/tag/v0.1.0
